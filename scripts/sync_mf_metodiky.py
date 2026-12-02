@@ -68,6 +68,8 @@ SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
 SERVICE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 ADMIN_USER_ID = "2648f5db-bea6-4cac-b490-ad0ec59723df"
 GEMINI_API_KEY_OVERRIDE = os.environ.get("GEMINI_API_KEY_OVERRIDE")
+# Pool klicu (stejne jako embed_zakony_neon.py): carkou oddeleny seznam; pri 429 se prepne na dalsi klic.
+GEMINI_API_KEY_POOL = [k.strip() for k in os.environ.get("GEMINI_API_KEY_POOL", "").split(",") if k.strip()]
 
 EMBED_MODEL = "gemini-embedding-001"
 EMBED_DIM = 256
@@ -680,6 +682,21 @@ def ensure_conn(conn):
     return new_conn
 
 
+_POOL_STATE = {"idx": 0}
+
+def embed_with_pool(text, fallback_key):
+    """Pri vycerpani limitu (429) prepne na dalsi klic z GEMINI_API_KEY_POOL; QuotaExhausted
+    vyleti az kdyz jsou vycerpany vsechny klice. Bez poolu pouzije jediny (admin) klic."""
+    keys = GEMINI_API_KEY_POOL or [fallback_key]
+    while True:
+        try:
+            return embed_text(text, keys[_POOL_STATE["idx"]])
+        except QuotaExhausted:
+            if _POOL_STATE["idx"] + 1 >= len(keys):
+                raise
+            _POOL_STATE["idx"] += 1
+            print("INFO: klic #" + str(_POOL_STATE["idx"]) + " vycerpan (429), prepinam na dalsi klic z poolu", flush=True)
+
 def embed_pending(conn, gemini_key):
     embedded = 0
     while time_left() > 30:
@@ -695,7 +712,7 @@ def embed_pending(conn, gemini_key):
             if time_left() <= 0:
                 break
             try:
-                vec = embed_text(content, gemini_key)
+                vec = embed_with_pool(content, gemini_key)
             except QuotaExhausted:
                 # neni to chyba: limit se obnovi, zbytek se dopocita pristim behem
                 print("INFO: Gemini limit vycerpan (429) - zbyvajici embedding pokracuje pristim behem")
