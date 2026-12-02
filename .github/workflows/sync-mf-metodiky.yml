@@ -37,6 +37,7 @@ jobs:
           NEON_MF_DB_URL: ${{ secrets.NEON_MF_DB_URL }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY_POOL: "${{ secrets.GEMINI_API_KEY_3 }},${{ secrets.GEMINI_API_KEY_UOHS }},${{ secrets.GEMINI_API_KEY_NS }},${{ secrets.GEMINI_API_KEY_2 }}"
           MAX_NEW_DOCS_PER_RUN: ${{ github.event.inputs.max_new_docs || '40' }}
           TIME_BUDGET_SECONDS: "3000"
           START_YEAR: "2015"
