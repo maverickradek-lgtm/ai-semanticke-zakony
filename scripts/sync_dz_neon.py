@@ -90,7 +90,8 @@ def get_candidates(conn):
             "select z.id, z.predpis_cislo, z.predpis_rok from documents z "
             "where z.doc_type = 'zakon' and z.is_current and z.predpis_cislo is not null "
             "and z.predpis_rok >= %s "
-            "and not exists (select 1 from documents d where d.explains_document_id = z.id) "
+            "and not exists (select 1 from documents d where d.explains_document_id = z.id "
+                "or d.external_id = 'dz-' || z.predpis_cislo || '/' || z.predpis_rok) "
             "and not exists (select 1 from psp_dz_check_log l where l.document_id = z.id "
             "and l.checked_at > now() - %s::interval) "
             "order by z.embed_priority desc, z.predpis_rok desc, z.predpis_cislo desc limit %s",
@@ -124,6 +125,10 @@ def save_dz(conn, law_id, cislo, rok, tiskt_url, parts):
         )
         row = cur.fetchone()
         if not row:
+            cur.execute(
+                "update documents set explains_document_id = %s where source_id = %s and external_id = %s and explains_document_id is null",
+                (law_id, DZ_SOURCE_ID, "dz-%s/%s" % (cislo, rok)),
+            )
             return 0
         doc_id = row[0]
         for i, part in enumerate(parts):
