@@ -331,7 +331,10 @@ def main():
     try:
         fetch_phase(shards)
         embed_phase(shards)
-        report(shards)
+        try:
+            report(open_shards())
+        except Exception as e:
+            log("INFO: zaverecny report se nepodaril (neovlivnuje data): %s" % str(e)[:150])
     finally:
         for _, conn in shards:
             try:
