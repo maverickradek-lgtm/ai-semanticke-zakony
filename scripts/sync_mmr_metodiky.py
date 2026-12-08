@@ -230,7 +230,10 @@ def fetch_detail(href):
     pdf_urls = []
     for a in soup.find_all("a", href=True):
         h = a.get("href")
-        if "getattachment" in h.lower():
+        hl = h.lower()
+        if any(x in hl for x in (".docx", ".doc.", ".xlsx", ".xls.", ".odt", ".rtf", ".zip")):
+            continue  # vzory/sablony ve Wordu apod. nejsou PDF metodiky
+        if "getattachment" in hl:
             full = h if h.startswith("http") else BASE + h
             if full not in pdf_urls:
                 pdf_urls.append(full)
