@@ -112,8 +112,8 @@ def mark_checked(conn, law_id, result):
 def save_dz(conn, law_id, cislo, rok, tiskt_url, parts):
     with conn.cursor() as cur:
         cur.execute(
-            "insert into documents (source_id, external_id, doc_type, title, url, status, is_current, explains_document_id) "
-            "values (%s, %s, 'duvodova_zprava', %s, %s, 'platny', true, %s) "
+            "insert into documents (id, source_id, external_id, doc_type, title, url, status, is_current, explains_document_id) "
+            "values (gen_random_uuid(), %s, %s, 'duvodova_zprava', %s, %s, 'platny', true, %s) "
             "on conflict (source_id, external_id) do nothing returning id",
             (
                 DZ_SOURCE_ID,
@@ -134,7 +134,7 @@ def save_dz(conn, law_id, cislo, rok, tiskt_url, parts):
         for i, part in enumerate(parts):
             heading = "Duvodova zprava" if i == 0 else "Duvodova zprava (pokracovani %d)" % (i + 1)
             cur.execute(
-                "insert into chunks (document_id, chunk_index, heading, content) values (%s, %s, %s, %s) "
+                "insert into chunks (id, document_id, chunk_index, heading, content) values (gen_random_uuid(), %s, %s, %s, %s) "
                 "on conflict (document_id, chunk_index) do nothing",
                 (doc_id, i, heading, part),
             )
