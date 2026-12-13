@@ -146,7 +146,11 @@ def upsert_law(conn, existing_entry, citace, meta, version_iri, doc_url):
 
             # Historickou verzi archivujeme jen kdyz zname jeji version_iri
             # (bez ni nevime, zda jde opravdu o jinou verzi nez ta nova).
-            if old_chunks and old_doc.get("version_iri"):
+            # Radek 2026-12-13: budouci zneni (ucinne az po dnesku) nikdy nearchivujeme
+            # jako historicke - jen se zahodi a nahradi ucinnym zneni.
+            _old_m = re.search(r"(\d{4}-\d{2}-\d{2})$", old_doc.get("version_iri") or "")
+            _old_is_future = bool(_old_m and _old_m.group(1) > time.strftime("%Y-%m-%d"))
+            if old_chunks and old_doc.get("version_iri") and not _old_is_future:
                 hist_id = str(uuid.uuid4())
                 version_suffix = old_doc["version_iri"][-40:]
                 archived_external_id = citace + "#hist-" + version_suffix
@@ -265,8 +269,9 @@ def main():
         return
 
     version_iri_by_citace = {}
+    effective_best = fetcher._with_retry(fetcher.load_effective_versions, label="Nacteni verzi (001)")
     for citace, act in acts.items():
-        vi = fetcher.current_version_iri(act)
+        vi = fetcher.effective_version_iri(act, effective_best)
         if vi:
             version_iri_by_citace[citace] = vi
         else:
