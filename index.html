@@ -291,6 +291,7 @@ body{background-color:#000;background-image:url('data:image/webp;base64,UklGRiAn
 <h2>Odpověď</h2>
 <div class="answer" id="answer-text"></div>
 <div class="sources" id="answer-sources"></div>
+<div style="margin-top:10px;"><button type="button" class="secondary small" id="btn-export-docx">⬇ Stáhnout jako Word (.docx)</button></div>
 <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
   <button id="explain-simply-btn" type="button">Přeložit do lidštiny</button>
   <span class="muted" style="font-size:0.85em;margin-left:8px">Spotřebuje 1 dotaz navíc z vašeho denního limitu Gemini.</span>
@@ -311,7 +312,8 @@ body{background-color:#000;background-image:url('data:image/webp;base64,UklGRiAn
 <div id="doc-answer-card" class="hidden" style="margin-top:18px;">
 <div id="doc-answer-text"></div>
 <h3 style="margin-top:18px;font-size:15px;">Související zdroje</h3>
-<div id="doc-answer-sources"></div><div id="doc-followup-thread"></div><div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)"><label for="doc-followup-input" style="display:block;margin-bottom:6px;font-weight:600">Doplňkový dotaz k dokumentu</label><input type="text" id="doc-followup-input" placeholder="Napište doplňující otázku k dokumentu..."><button id="btn-doc-followup-ask" type="button">Zeptat se</button><div id="doc-followup-error" class="error hidden"></div><div id="doc-followup-spinner" class="spinner hidden">Hledám a připravuji odpověď…</div></div></div>
+<div id="doc-answer-sources"></div>
+<div style="margin-top:10px;"><button type="button" class="secondary small" id="btn-export-docx-doc">⬇ Stáhnout jako Word (.docx)</button></div><div id="doc-followup-thread"></div><div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)"><label for="doc-followup-input" style="display:block;margin-bottom:6px;font-weight:600">Doplňkový dotaz k dokumentu</label><input type="text" id="doc-followup-input" placeholder="Napište doplňující otázku k dokumentu..."><button id="btn-doc-followup-ask" type="button">Zeptat se</button><div id="doc-followup-error" class="error hidden"></div><div id="doc-followup-spinner" class="spinner hidden">Hledám a připravuji odpověď…</div></div></div>
 </section>
 </div><!-- /dashboard-view -->
 
@@ -1006,6 +1008,53 @@ if (inList) html += '</ul>';
 return linkCitations(html);
 }
 
+// Radek 2026-12-13: export odpovedi do Wordu (.docx) primo v prohlizeci, bez knihoven
+function __crc32(buf) { var t = __crc32.t; if (!t) { t = __crc32.t = []; for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0; } } var crc = 0xFFFFFFFF; for (var i = 0; i < buf.length; i++) crc = t[(crc ^ buf[i]) & 255] ^ (crc >>> 8); return (crc ^ 0xFFFFFFFF) >>> 0; }
+function __zipStore(files) {
+  var enc = new TextEncoder(); var chunks = [], central = [], offset = 0;
+  files.forEach(function (f) {
+    var name = enc.encode(f.name), data = enc.encode(f.text), crc = __crc32(data), size = data.length;
+    var lh = new DataView(new ArrayBuffer(30)); lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true); lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, name.length, true);
+    chunks.push(new Uint8Array(lh.buffer), name, data);
+    var ch = new DataView(new ArrayBuffer(46)); ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(14, 0x21, true); ch.setUint32(16, crc, true); ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + size;
+  });
+  var cdSize = 0; central.forEach(function (c) { cdSize += c.length; });
+  var end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  return new Blob(chunks.concat(central, [new Uint8Array(end.buffer)]), { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+}
+function __xmlEsc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ""); }
+function __paraXml(runs, opts) {
+  opts = opts || {};
+  var rx = runs.map(function (r) { var props = (r.b || opts.bold ? "<w:b/>" : "") + (opts.size ? "<w:sz w:val=\"" + opts.size + "\"/>" : ""); return "<w:r>" + (props ? "<w:rPr>" + props + "</w:rPr>" : "") + "<w:t xml:space=\"preserve\">" + __xmlEsc(r.t) + "</w:t></w:r>"; }).join("");
+  return "<w:p><w:pPr><w:spacing w:after=\"" + (opts.after || 120) + "\"/></w:pPr>" + rx + "</w:p>";
+}
+function exportAnswerDocx(kind) {
+  var tEl = document.getElementById(kind === "doc" ? "doc-answer-text" : "answer-text");
+  var sEl = document.getElementById(kind === "doc" ? "doc-answer-sources" : "answer-sources");
+  if (!tEl || !tEl.innerText.trim()) return;
+  var body = [];
+  body.push(__paraXml([{ t: kind === "doc" ? "Vysvětlení dokumentu" : "Odpověď – ParagrAlf", b: true }], { size: 32, after: 200 }));
+  var q = kind === "doc" ? "" : (window.__lastQuery || "");
+  if (q) body.push(__paraXml([{ t: "Dotaz: ", b: true }, { t: q }], { after: 200 }));
+  function collect(node, bold, out) { node.childNodes.forEach(function (n) { if (n.nodeType === 3) out.push({ t: n.nodeValue, b: bold }); else if (n.nodeType === 1) { var tag = n.tagName; if (tag === "BR") return; collect(n, bold || tag === "STRONG" || tag === "B", out); } }); return out; }
+  Array.prototype.forEach.call(tEl.children, function (el) {
+    var tag = el.tagName;
+    if (tag === "UL" || tag === "OL") { Array.prototype.forEach.call(el.children, function (li) { body.push(__paraXml([{ t: "• " }].concat(collect(li, false, [])))); }); }
+    else if (tag === "BR") { /* mezera */ }
+    else { var rr = collect(el, false, []); if (rr.length && rr.map(function (x) { return x.t; }).join("").trim()) body.push(__paraXml(rr)); }
+  });
+  var srcs = sEl ? Array.prototype.filter.call(sEl.querySelectorAll(".source-item"), function (x) { return !x.classList.contains("source-item-uncited"); }) : [];
+  if (srcs.length) { body.push(__paraXml([{ t: "Zdroje", b: true }], { size: 26, after: 120 })); srcs.forEach(function (s, i) { var tx = s.childNodes[0] ? "" : ""; var clone = s.cloneNode(true); Array.prototype.forEach.call(clone.querySelectorAll("details"), function (d) { d.remove(); }); body.push(__paraXml([{ t: "[" + (i + 1) + "] " + clone.innerText.replace(/\s+/g, " ").trim() }], { after: 60 })); }); }
+  var d = new Date(); body.push(__paraXml([{ t: "Vygenerováno aplikací ParagrAlf dne " + d.getDate() + ". " + (d.getMonth() + 1) + ". " + d.getFullYear() + ". Jde o obecnou informaci, nikoli o právní radu; údaje si ověřte v originále předpisu.", b: false }], { after: 0 }));
+  var docXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>" + body.join("") + "<w:sectPr/></w:body></w:document>";
+  var ct = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>";
+  var rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>";
+  var blob = __zipStore([{ name: "[Content_Types].xml", text: ct }, { name: "_rels/.rels", text: rels }, { name: "word/document.xml", text: docXml }]);
+  var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "ParagrAlf-" + (kind === "doc" ? "dokument" : "odpoved") + "-" + d.toISOString().slice(0, 10) + ".docx"; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+(function () { var b1 = document.getElementById("btn-export-docx"); if (b1) b1.addEventListener("click", function () { exportAnswerDocx("main"); }); var b2 = document.getElementById("btn-export-docx-doc"); if (b2) b2.addEventListener("click", function () { exportAnswerDocx("doc"); }); })();
 // Radek 2026-12-13: O databazi - aktualnost dat a poptavka po chybejicich predpisech
 async function loadCoverageExtras() {
   var fEl = document.getElementById('coverage-freshness');
