@@ -211,6 +211,51 @@ def current_version_iri(act):
     posledni = act.get("právní-akt-znění-poslední") or {}
     return posledni.get("iri")
 
+
+def load_effective_versions():
+    """Radek 2026-12-13: 'znění-poslední' z 002 muze byt BUDOUCI znění (ucinne az
+    v budoucnu, napr. 89/2012 -> 2027-01-01). Z 001PravniAktZneni proto
+    sestavime mapu: zakladni IRI aktu -> nejnovejsi datum verze s ucinnosti <= dnes
+    (datum verze je posledni cast IRI). Pri selhani vraci prazdnou mapu."""
+    today = date.today().isoformat()
+    best = {}
+    try:
+        stream = fetch_gunzip_stream("001PravniAktZneni.json.gz")
+        n = 0
+        for item in ijson.items(stream, "položky.item"):
+            iri = item.get("iri") or ""
+            m = re.match(r"^(.*)/(\d{4}-\d{2}-\d{2})$", iri)
+            if not m:
+                continue
+            n += 1
+            base, d = m.group(1), m.group(2)
+            if d <= today and d > best.get(base, ""):
+                best[base] = d
+        log(f"Verze ucinne k dnesku: nacteno {n} verzi, {len(best)} predpisu")
+    except Exception as e:
+        log(f"! 001PravniAktZneni nelze nacist ({e}), pouziji znění-poslední")
+        return {}
+    return best
+
+
+def effective_version_iri(act, best):
+    """IRI zneni ucinneho k dnesku (misto budouciho 'znění-poslední')."""
+    vi = current_version_iri(act)
+    if not vi:
+        return vi
+    m = re.match(r"^(.*)/(\d{4}-\d{2}-\d{2})$", vi)
+    if not m:
+        return vi
+    base, d = m.group(1), m.group(2)
+    if d <= date.today().isoformat():
+        return vi
+    eff = best.get(base)
+    if eff:
+        log(f"  budouci zneni {vi} -> pouzivam ucinne {base}/{eff}")
+        return f"{base}/{eff}"
+    return vi
+
+
 def scan_version_fragments(version_iris):
     """JEDEN prochod souborem 003 pro VSECHNY pozadovane verze najednou."""
     stream = fetch_gunzip_stream("003PravniAktZneniFragment.json.gz")
