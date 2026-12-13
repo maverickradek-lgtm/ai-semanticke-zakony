@@ -95,6 +95,9 @@ def _download_with_resume(url, tmp_path, max_retries=50):
                     log(f'  Status 416: soubor je kompletni ({os.path.getsize(tmp_path):,} B)')
                     return
 
+                # Radek 2026-12-13: 5xx (napr. 504 Gateway Time-out) je docasna chyba serveru - opakujeme
+                if r.status_code >= 500:
+                    raise requests.exceptions.ConnectionError(f"HTTP {r.status_code}")
                 r.raise_for_status()
 
                 # Zjisti celkovou velikost souboru
