@@ -281,6 +281,7 @@ body{background-color:#000;background-image:url('data:image/webp;base64,UklGRiAn
 <input type="checkbox" id="web-toggle">
 <label for="web-toggle" style="margin:0;">Hledat i na webu (mimo naši databázi)</label>
 </div><div class="as-of-row" style="margin-top: 10px;"><label for="as-of-date" style="margin-right: 8px;">Platnost k datu (nepovinné, jinak aktuální znění):</label><input type="date" id="as-of-date"></div>
+<div style="margin-top:10px;"><label for="answer-detail" style="margin-right:8px;">Délka odpovědi:</label><select id="answer-detail"><option value="">Standardní</option><option value="brief">Stručně</option><option value="detailed">Podrobně</option></select></div>
 <button id="btn-ask">Zeptat se</button>
 <div id="ask-error" class="error hidden"></div>
 <div id="ask-spinner" class="spinner hidden">Hledám a připravuji odpověď…</div>
@@ -522,6 +523,8 @@ body{background-color:#000;background-image:url('data:image/webp;base64,UklGRiAn
 <div style="background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:24px;max-width:560px;width:100%;position:relative;max-height:80vh;overflow-y:auto;">
 <button id="coverage-modal-close" style="position:absolute;top:8px;right:10px;background:none;border:none;font-size:22px;cursor:pointer;line-height:1;">&times;</button>
 <h3 style="margin-top:0;">Co appka pokrývá</h3>
+<h4 style="margin:10px 0 6px;">Aktuálnost dat</h4><div id="coverage-freshness" class="muted" style="font-size:13px;margin-bottom:12px;">Načítám…</div>
+<h4 style="margin:10px 0 6px;">Nejčastěji žádané předpisy (které jsme dopsali nebo ještě dopisujeme)</h4><div id="coverage-demand" class="muted" style="font-size:13px;margin-bottom:12px;">Načítám…</div>
 <div class="muted" style="font-size:13px; margin-bottom:12px;">Odznak u každého předpisu v Přehledu databáze ("v databázi" / "částečně" / "čeká na zpracování") ukazuje, jestli je KONKRÉTNÍ dokument už zpracovaný k vyhledávání. Tady jde o něco jiného – co appka jako CELÝ ZDROJ pokrývá nebo nepokrývá, bez ohledu na zpracování.</div>
 <div style="font-size:13.5px; line-height:1.6;">
 <p><strong>Zákony, vyhlášky, nařízení, dekrety (e-Sbírka):</strong> synchronizujeme z otevřených dat e-Sbírky, běžně denně. Starší (již nahrazená) znění předpisů appka eviduje, ale jejich plný text zatím záměrně nezpracováváme k vyhledávání – to je odložené, ne aktivně dokončované.</p>
@@ -1003,6 +1006,29 @@ if (inList) html += '</ul>';
 return linkCitations(html);
 }
 
+// Radek 2026-12-13: O databazi - aktualnost dat a poptavka po chybejicich predpisech
+async function loadCoverageExtras() {
+  var fEl = document.getElementById('coverage-freshness');
+  var dEl = document.getElementById('coverage-demand');
+  if (fEl) {
+    fEl.innerHTML = 'Načítám…';
+    try {
+      var r = await callFn('db-freshness', {});
+      var rows = r.rows || [];
+      fEl.innerHTML = '<table style="width:100%;border-collapse:collapse;"><tr><th style="text-align:left">Zdroj</th><th style="text-align:right">Dokumentů</th><th style="text-align:right">Poslední změna</th></tr>' + rows.map(function(x){ return '<tr><td>' + escapeHtml(x.label) + '</td><td style="text-align:right">' + Number(x.docs).toLocaleString('cs-CZ') + '</td><td style="text-align:right">' + (x.last_update ? x.last_update.split('-').reverse().join('. ') : '–') + '</td></tr>'; }).join('') + '</table><div style="margin-top:6px;">Databáze se aktualizuje automaticky jednou denně z oficiálních zdrojů (e-Sbírka, psp.cz, ÚOHS a další).</div>';
+    } catch (e) { fEl.innerHTML = 'Aktuálnost se nepodařilo načíst.'; }
+  }
+  if (dEl) {
+    dEl.innerHTML = 'Načítám…';
+    try {
+      var res = await supabase.rpc('get_requested_predpisy_stats');
+      var data = res.data || [];
+      var lbl = { fetched: 'doplněno', pending: 'čeká na zpracování' };
+      dEl.innerHTML = data.length ? '<table style="width:100%;border-collapse:collapse;"><tr><th style="text-align:left">Předpis / rozhodnutí</th><th style="text-align:right">Žádostí</th><th style="text-align:right">Stav</th></tr>' + data.map(function(x){ return '<tr><td>' + escapeHtml(x.query_text) + '</td><td style="text-align:right">' + x.requests + '</td><td style="text-align:right">' + escapeHtml(lbl[x.status] || x.status || '') + '</td></tr>'; }).join('') + '</table>' : 'Zatím nikdo nic nepožadoval. Chybějící předpis můžete požádat o doplnění v Nastavení.';
+    } catch (e) { dEl.innerHTML = 'Nepodařilo se načíst.'; }
+  }
+}
+(function(){ var l = document.getElementById('open-coverage-link'); if (l) l.addEventListener('click', function(){ loadCoverageExtras(); }); })();
 function sourceRow(s) {
 const icon = s.type === 'zakon' ? '📜' : (s.type === 'web' ? '🌐' : '⚖️');
 const label = `${icon} <strong>${escapeHtml(s.title || '')}</strong>${s.heading ? ' – ' + escapeHtml(s.heading) : ''}`;
@@ -1043,7 +1069,7 @@ function renderClarifyBlock(container, clarifyResult, baseQuery, retryFn, spinne
 }
 
 async function askAlfMain(query, forceAnswer) {
-  const result = await callFn('ai-query', { query, use_web: $('web-toggle').checked, as_of_date: $('as-of-date').value || null, doc_types: getSelectedDocTypes(), force_answer: !!forceAnswer });
+  const result = await callFn('ai-query', { query, use_web: $('web-toggle').checked, as_of_date: $('as-of-date').value || null, doc_types: getSelectedDocTypes(), force_answer: !!forceAnswer, detail: ($('answer-detail') && $('answer-detail').value) || null });
   if (result.clarify) {
     renderClarifyBlock($('answer-text'), result, query, askAlfMain, $('ask-spinner'));
     $('answer-sources').innerHTML = '';
