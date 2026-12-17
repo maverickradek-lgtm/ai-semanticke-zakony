@@ -462,7 +462,122 @@ body{background-color:#000;background-image:url('data:image/webp;base64,UklGRiAn
 
 </main>
 
-<footer>Neposkytujeme právní poradenství – jde o obecné informace z veřejných zdrojů. Vždy si ověřte aktuální znění u zdroje. &middot; <a href="#" id="footer-contact-link">Kontakt</a> · <a class="link-btn" id="open-privacy-link-footer">Zásady ochrany osobních údajů</a></footer>
+<footer>Neposkytujeme právní poradenství – jde o obecné informace z veřejných zdrojů. Vždy si ověřte aktuální znění u zdroje. &middot; <a href="#" id="footer-contact-link">Kontakt</a> · <a class="link-btn" id="open-privacy-link-footer">Zásady ochrany osobních údajů</a> &middot; <a href="#" id="footer-dsa-link">Kontaktní místo a nahlášení obsahu (DSA)</a></footer>
+<!-- DSA: jednotné kontaktní místo (čl. 11 a 12) a oznamování nezákonného obsahu (čl. 16) nařízení (EU) 2022/2065 -->
+<div id="dsa-modal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px;">
+<div style="background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:24px;max-width:480px;width:100%;position:relative;max-height:90vh;overflow-y:auto;box-sizing:border-box;">
+<button id="dsa-modal-close" aria-label="Zavřít" style="position:absolute;top:8px;right:10px;background:none;border:none;font-size:22px;cursor:pointer;line-height:1;color:var(--text);">&times;</button>
+<h3 style="margin-top:0;">Kontaktní místo a nahlášení nezákonného obsahu</h3>
+<div class="muted" style="font-size:13px;margin-bottom:14px;line-height:1.5;">
+Tento formulář je jednotným kontaktním místem provozovatele ParagrAlfu podle nařízení (EU) 2022/2065 o digitálních službách (DSA) – pro orgány členských států, Evropskou komisi a Evropský sbor pro digitální služby (čl. 11) i pro uživatele (čl. 12). Komunikovat s námi můžete <strong>česky nebo anglicky</strong>. Odpovídá vždy člověk, ne automat.<br><br>
+Stejným formulářem můžete nahlásit obsah v aplikaci, který považujete za nezákonný (čl. 16). Každé oznámení posoudíme, přijmeme rozhodnutí a vyrozumíme vás o něm na uvedený e-mail.
+</div>
+<label for="dsa-type" style="font-size:13px;">Typ podání</label>
+<select id="dsa-type" style="width:100%;margin:4px 0 10px;box-sizing:border-box;">
+<option value="oznameni">Nahlášení nezákonného obsahu (čl. 16 DSA)</option>
+<option value="organ">Podání orgánu veřejné moci (čl. 11 DSA)</option>
+<option value="uzivatel">Jiný dotaz nebo stížnost uživatele (čl. 12 DSA)</option>
+</select>
+<div id="dsa-report-fields">
+<input type="text" id="dsa-location" placeholder="Kde se obsah nachází (adresa URL nebo přesný popis místa v aplikaci)" style="width:100%;margin-bottom:10px;box-sizing:border-box;">
+</div>
+<textarea id="dsa-message" rows="5" placeholder="Odůvodnění: proč je obsah podle vás nezákonný (u dotazu: vaše zpráva)" style="width:100%;margin-bottom:10px;box-sizing:border-box;"></textarea>
+<input type="text" id="dsa-name" placeholder="Jméno nebo název (u oznámení zneužívání dětí nepovinné)" style="width:100%;margin-bottom:10px;box-sizing:border-box;">
+<input type="email" id="dsa-email" placeholder="E-mail pro potvrzení a vyrozumění" style="width:100%;margin-bottom:10px;box-sizing:border-box;">
+<div id="dsa-goodfaith-row" class="toggle-row" style="align-items:flex-start;margin-bottom:10px;">
+<input type="checkbox" id="dsa-goodfaith">
+<label for="dsa-goodfaith" style="margin:0;font-size:13px;color:var(--muted);">Prohlašuji v dobré víře, že údaje a tvrzení v tomto oznámení jsou přesné a úplné.</label>
+</div>
+<div id="dsa-csam-row" class="toggle-row" style="align-items:flex-start;margin-bottom:10px;">
+<input type="checkbox" id="dsa-csam">
+<label for="dsa-csam" style="margin:0;font-size:13px;color:var(--muted);">Oznámení se týká trestného činu pohlavního zneužívání dětí (jméno a e-mail pak nejsou povinné).</label>
+</div>
+<input type="checkbox" name="botcheck" id="dsa-botcheck" style="display:none" tabindex="-1" autocomplete="off">
+<button id="dsa-submit-btn">Odeslat</button>
+<span id="dsa-spinner" class="hidden muted">Odesílám…</span>
+<div id="dsa-result" style="margin-top:10px;font-size:13px;" role="status" aria-live="polite"></div>
+</div>
+</div>
+<script>
+(function () {
+  var el = function (id) { return document.getElementById(id); };
+  var modal = el('dsa-modal');
+  if (!modal) return;
+  function toggleFields() {
+    var isReport = el('dsa-type').value === 'oznameni';
+    el('dsa-report-fields').style.display = isReport ? '' : 'none';
+    el('dsa-goodfaith-row').style.display = isReport ? '' : 'none';
+    el('dsa-csam-row').style.display = isReport ? '' : 'none';
+    el('dsa-message').placeholder = isReport
+      ? 'Odůvodnění: proč je obsah podle vás nezákonný'
+      : 'Vaše zpráva';
+  }
+  function openModal(e) { if (e) e.preventDefault(); el('dsa-result').textContent = ''; toggleFields(); modal.classList.remove('hidden'); }
+  var link = el('footer-dsa-link');
+  if (link) link.addEventListener('click', openModal);
+  el('dsa-modal-close').addEventListener('click', function () { modal.classList.add('hidden'); });
+  modal.addEventListener('click', function (e) { if (e.target === modal) modal.classList.add('hidden'); });
+  el('dsa-type').addEventListener('change', toggleFields);
+  el('dsa-submit-btn').addEventListener('click', async function () {
+    var res = el('dsa-result');
+    var fail = function (t) { res.textContent = t; res.style.color = 'crimson'; };
+    res.textContent = ''; res.style.color = '';
+    var type = el('dsa-type').value;
+    var isReport = type === 'oznameni';
+    var csam = isReport && el('dsa-csam').checked;
+    var location = el('dsa-location').value.trim();
+    var message = el('dsa-message').value.trim();
+    var name = el('dsa-name').value.trim();
+    var email = el('dsa-email').value.trim();
+    if (isReport && !location) return fail('Uveďte prosím, kde se obsah nachází.');
+    if (!message) return fail(isReport ? 'Uveďte prosím, proč je obsah podle vás nezákonný.' : 'Napište prosím zprávu.');
+    if (!csam && !email) return fail('Vyplňte prosím e-mail, abychom vám mohli odpovědět.');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail('Zadejte prosím platný e-mail.');
+    if (isReport && !csam && !name) return fail('Vyplňte prosím jméno nebo název.');
+    if (isReport && !el('dsa-goodfaith').checked) return fail('Potvrďte prosím prohlášení v dobré víře.');
+    if (el('dsa-botcheck').checked) return;
+    var labels = { oznameni: 'Nahlášení nezákonného obsahu (čl. 16 DSA)', organ: 'Podání orgánu veřejné moci (čl. 11 DSA)', uzivatel: 'Dotaz uživatele (čl. 12 DSA)' };
+    var btn = el('dsa-submit-btn');
+    btn.disabled = true; el('dsa-spinner').classList.remove('hidden');
+    try {
+      var r = await fetch('https://api.web3forms.com/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({
+          access_key: '68048717-0461-494d-8275-0d20134a9c68',
+          subject: 'DSA – ' + labels[type] + ' (ParagrAlf)',
+          from_name: 'ParagrAlf – DSA kontaktní místo',
+          typ_podani: labels[type],
+          umisteni_obsahu: isReport ? location : '-',
+          zprava: message,
+          name: name || '(neuvedeno)',
+          email: email || '(neuvedeno)',
+          prohlaseni_v_dobre_vire: isReport ? (el('dsa-goodfaith').checked ? 'ano' : 'ne') : '-',
+          zneuzivani_deti: csam ? 'ano' : 'ne',
+          odeslano: new Date().toISOString(),
+          botcheck: false
+        })
+      });
+      var j = await r.json().catch(function () { return {}; });
+      if (r.ok && j.success !== false) {
+        res.style.color = 'var(--ok, green)';
+        res.textContent = isReport
+          ? 'Děkujeme, oznámení jsme přijali (' + new Date().toLocaleString('cs-CZ') + '). Posoudíme ho a o rozhodnutí vás vyrozumíme e-mailem.'
+          : 'Děkujeme, zprávu jsme přijali. Odpovíme vám e-mailem.';
+        ['dsa-location', 'dsa-message', 'dsa-name', 'dsa-email'].forEach(function (id) { el(id).value = ''; });
+        el('dsa-goodfaith').checked = false; el('dsa-csam').checked = false;
+      } else {
+        fail('Odeslání se nepodařilo. Zkuste to prosím znovu za chvíli.');
+      }
+    } catch (e) {
+      fail('Odeslání se nepodařilo (chyba sítě). Zkuste to prosím znovu.');
+    } finally {
+      btn.disabled = false; el('dsa-spinner').classList.add('hidden');
+    }
+  });
+})();
+</script>
+
 
 <div id="contact-modal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px;">
 <div style="background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:var(--radius);padding:24px;max-width:420px;width:100%;position:relative;">
@@ -577,8 +692,10 @@ Nový účet nejdřív čeká na schválení správcem appky – mezitím máte 
 </div>
 </div>
 </div>
+<script src="supabase.umd.js"></script>
 <script type="module">
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+// supabase-js je hostovaný lokálně (supabase.umd.js) – žádné načítání z CDN třetí strany (GDPR)
+const { createClient } = window.supabase;
 
 const SUPABASE_URL = 'https://dmnenjykqhxkipxulhxr.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRtbmVuanlrcWh4a2lweHVsaHhyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM4ODY0NTcsImV4cCI6MjA5OTQ2MjQ1N30.C-I-wqVHFy7XFIM9SClj-yAg_aHBsfKRxK3N_E71V-s';
