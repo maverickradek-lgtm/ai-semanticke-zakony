@@ -11,6 +11,10 @@ on:
         description: "Od ktereho roku importovat (vcetne)"
         required: false
         default: "2025"
+      polozky:
+        description: "Cileny import: sbirka:ID,nsoud:UNID (prazdne = bezny sync)"
+        required: false
+        default: ""
   schedule:
     - cron: "30 2 * * 1"
 
@@ -39,7 +43,15 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install --root-user-action=ignore -r scripts/requirements.txt
+      - name: Cileny import vybranych judikatu
+        if: ${{ github.event.inputs.polozky }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL_NS }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY_NS }}
+          POLOZKY: ${{ github.event.inputs.polozky }}
+        run: python scripts/import_ns_vybrane.py
       - name: Sync Sbirka NS
+        if: ${{ !github.event.inputs.polozky }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL_NS }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY_NS }}

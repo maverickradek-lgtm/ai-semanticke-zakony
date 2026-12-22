@@ -71,9 +71,12 @@ EMBED_SOURCE_IDS = os.environ.get(
 
 
 def get_pending_chunks(limit):
-    """Nacte chunky, ktere jeste nemaji embedding, serazene podle
-    documents.embed_priority sestupne (dulezitejsi zdroje driv), pak
-    podle stari zaznamu."""
+    """Nacte chunky, ktere jeste nemaji embedding.
+
+    PRAVIDLO RAZENI (Radek, 2026-12-22):
+      1. prioritni dokumenty (vyssi documents.embed_priority driv),
+      2. kdyz zadne prioritni necekaji (nebo pri stejne priorite),
+         od nejnovejsich rozhodnuti po nejstarsi (decision_date)."""
     r = None
     for attempt in range(6):
         try:
@@ -81,10 +84,10 @@ def get_pending_chunks(limit):
                 f"{SUPABASE_URL}/rest/v1/chunks",
                 headers=sb_headers(),
                 params={
-                    "select": "id,content,documents!inner(source_id,decision_date)",
+                    "select": "id,content,documents!inner(source_id,decision_date,embed_priority)",
                     "embedding": "is.null",
                     "documents.source_id": f"in.({EMBED_SOURCE_IDS})",
-                    "order": "documents(decision_date).desc.nullslast,created_at.desc",
+                    "order": "documents(embed_priority).desc,documents(decision_date).desc.nullslast,created_at.desc",
                     "limit": str(limit),
                 },
                 timeout=60,
