@@ -71,9 +71,12 @@ EMBED_SOURCE_IDS = os.environ.get(
 
 
 def get_pending_chunks(limit):
-    """Nacte chunky, ktere jeste nemaji embedding, serazene podle
-    documents.embed_priority sestupne (dulezitejsi zdroje driv), pak
-    podle stari zaznamu."""
+    """Nacte chunky, ktere jeste nemaji embedding.
+
+    PRAVIDLO RAZENI (Radek, 2026-12-22):
+      1. prioritni dokumenty (vyssi documents.embed_priority driv),
+      2. kdyz zadne prioritni necekaji (nebo pri stejne priorite),
+         od nejnovejsich rozhodnuti po nejstarsi (decision_date)."""
     r = None
     for attempt in range(6):
         try:
