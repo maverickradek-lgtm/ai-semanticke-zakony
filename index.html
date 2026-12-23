@@ -2153,7 +2153,7 @@ const sources = result.sources || [];
             const dimCls = s.cited === false ? ' source-item-uncited' : '';
             const dimNote = s.cited === false ? ' <span class="uncited-note">(nalezeno, ale AI to nepoužilo v odpovědi)</span>' : '';
             return urlOk
-              ? '<div class="source-item' + dimCls + '">' + label + dimNote + ' — <a href="' + s.url + '" target="_blank" rel="noopener">otevřít zdroj</a></div>'
+              ? '<div class="source-item' + dimCls + '">' + label + dimNote + ' — <a href="' + escapeHtml(String(s.url)) + '" target="_blank" rel="noopener">otevřít zdroj</a></div>'
               : '<div class="source-item' + dimCls + '">' + label + dimNote + '</div>';
           }).join('')
         : '<div class="source-item">Žádné související zdroje nebyly v databázi nalezeny.</div>';
@@ -2191,7 +2191,7 @@ if (btnDocFollowupAsk) {
               const dimCls = s.cited === false ? ' source-item-uncited' : '';
               const dimNote = s.cited === false ? ' <span class="uncited-note">(nalezeno, ale AI to nepoužilo v odpovědi)</span>' : '';
               return urlOk
-                ? '<div class="source-item' + dimCls + '">' + label + dimNote + ' <a href="' + s.url + '" target="_blank" rel="noopener">otevřít zdroj</a></div>'
+                ? '<div class="source-item' + dimCls + '">' + label + dimNote + ' <a href="' + escapeHtml(String(s.url)) + '" target="_blank" rel="noopener">otevřít zdroj</a></div>'
                  : '<div class="source-item' + dimCls + '">' + label + dimNote + '</div>';
             }).join('')
           : '<div class="source-item">zdroje nebyly v databázi nalezeny</div>';
