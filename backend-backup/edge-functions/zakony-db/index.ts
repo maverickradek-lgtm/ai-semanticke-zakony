@@ -14,24 +14,31 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-// Ctyri rok-shardovane Neon projekty pro zakony, v pevnem vzestupnem
-// poradi podle roku predpisu (do1997 <= 1998_2007 <= 2008_2020 <= 2021_dosud,
-// pricemz 2021_dosud drzi i radky s predpis_rok IS NULL - ty se v ramci
-// shardu radi az na konec, stejne jako ve stavajicim Supabase dotazu).
-// Diky tomu, ze shardy jsou navzajem NEPREKRYVAJICI se rozsahy let, jde
-// spravne globalne strankovat bez nutnosti tahat vsechna data ze vsech
-// shardu najednou - staci pro kazdou stranku spocitat, kolik radku je v
-// kazdem shardu (s aktualnim filtrem), a podle toho vzit jen tu cast
-// stranky, ktera do daneho shardu spada.
-const SHARDS = ["do1997", "1998_2007", "2008_2020", "2021_dosud"] as const;
-type Shard = typeof SHARDS[number];
+// Stare 4 rok-shardovane Neon projekty + nove reshard-01..09 (viz tabulka
+// app_config, klic 'zakony_shard_mode': "both" (vychozi) / "old" / "reshard").
+// Shard bez ulozene URL ve Vaultu se proste preskoci (pocet 0).
+//
+// Strankovani: shardy se skladaji ZA SEBOU (nejdriv stare, pak reshardy) a pro
+// kazdou stranku se spocita, kolik radku je v kazdem shardu (s aktualnim
+// filtrem). Zadne razeni napric shardy se nedela - uvnitr shardu se radi podle
+// roku/cisla predpisu.
+// V rezimu "both" se ve starych shardech vynechavaji dokumenty, jejichz id uz
+// existuje v nekterem reshardu (docasne duplicity pri prechodu), aby se pocty
+// a vypisy nezdvojovaly.
+const OLD_SHARDS = ["do1997", "1998_2007", "2008_2020", "2021_dosud"];
+const RESHARDS = [
+  "reshard-01", "reshard-02", "reshard-03", "reshard-04", "reshard-05",
+  "reshard-06", "reshard-07", "reshard-08", "reshard-09",
+];
+const ALL_SHARDS = [...OLD_SHARDS, ...RESHARDS];
 
-const clients: Partial<Record<Shard, ReturnType<typeof postgres>>> = {};
+type Sql = ReturnType<typeof postgres>;
+const clients: Record<string, Sql> = {};
 
 async function getSql(
   adminClient: ReturnType<typeof createClient>,
-  shard: Shard
-): Promise<ReturnType<typeof postgres> | null> {
+  shard: string
+): Promise<Sql | null> {
   try {
     const existing = clients[shard];
     if (existing) return existing;
@@ -43,6 +50,49 @@ async function getSql(
   } catch {
     return null;
   }
+}
+
+let modeCache: { mode: string; at: number } | null = null;
+async function getMode(adminClient: ReturnType<typeof createClient>): Promise<string> {
+  const now = Date.now();
+  if (modeCache && now - modeCache.at < 60_000) return modeCache.mode;
+  let mode = "both";
+  try {
+    const { data } = await adminClient.rpc("get_zakony_shard_mode");
+    if (data === "old" || data === "reshard" || data === "both") mode = data;
+  } catch { /* vychozi rezim */ }
+  modeCache = { mode, at: now };
+  return mode;
+}
+
+let reshardIdsCache: { ids: string[]; at: number } | null = null;
+async function getReshardIds(adminClient: ReturnType<typeof createClient>): Promise<string[]> {
+  const now = Date.now();
+  if (reshardIdsCache && now - reshardIdsCache.at < 300_000) return reshardIdsCache.ids;
+  const ids: string[] = [];
+  for (const shard of RESHARDS) {
+    const sql = await getSql(adminClient, shard);
+    if (!sql) continue;
+    try {
+      const rows = await sql`select id from documents`;
+      for (const r of rows) ids.push(String(r.id));
+    } catch { /* shard nedostupny - preskocit */ }
+  }
+  reshardIdsCache = { ids, at: now };
+  return ids;
+}
+
+type ShardPlan = { shard: string; excludeIds: string[] };
+
+async function getPlan(adminClient: ReturnType<typeof createClient>): Promise<ShardPlan[]> {
+  const mode = await getMode(adminClient);
+  if (mode === "old") return OLD_SHARDS.map((shard) => ({ shard, excludeIds: [] }));
+  if (mode === "reshard") return RESHARDS.map((shard) => ({ shard, excludeIds: [] }));
+  const reshardIds = await getReshardIds(adminClient);
+  return [
+    ...OLD_SHARDS.map((shard) => ({ shard, excludeIds: reshardIds })),
+    ...RESHARDS.map((shard) => ({ shard, excludeIds: [] as string[] })),
+  ];
 }
 
 Deno.serve(async (req: Request) => {
@@ -65,17 +115,21 @@ Deno.serve(async (req: Request) => {
 
     if (action === "stats") {
       const docType = typeof body?.doc_type === "string" && body.doc_type ? body.doc_type : null;
+      const plan = await getPlan(adminClient);
       let total = 0;
-      for (const shard of SHARDS) {
+      for (const { shard, excludeIds } of plan) {
         const sql = await getSql(adminClient, shard);
         if (!sql) continue;
-        // Radek 2026-09-02: pocitat jen is_current=true - historicke/archivovane
-        // verze zakonu se nemaji zapocitavat do zobrazovanych statistik, jinak
-        // pocty pusobi zavadejicim dojmem "vic zaznamu nez realne aktualnich zakonu".
-        const rows = docType
-          ? await sql`select count(*)::int as count from documents where doc_type = ${docType} and is_current = true`
-          : await sql`select count(*)::int as count from documents where is_current = true`;
-        total += rows[0]?.count ?? 0;
+        try {
+          const whereEx = excludeIds.length > 0 ? sql`and id <> all(${excludeIds}::uuid[])` : sql``;
+          // Radek 2026-09-02: pocitat jen is_current=true - historicke/archivovane
+          // verze zakonu se nemaji zapocitavat do zobrazovanych statistik, jinak
+          // pocty pusobi zavadejicim dojmem "vic zaznamu nez realne aktualnich zakonu".
+          const rows = docType
+            ? await sql`select count(*)::int as count from documents where doc_type = ${docType} and is_current = true ${whereEx}`
+            : await sql`select count(*)::int as count from documents where is_current = true ${whereEx}`;
+          total += rows[0]?.count ?? 0;
+        } catch { /* shard nedostupny - preskocit */ }
       }
       return jsonResponse({ count: total });
     }
@@ -86,21 +140,27 @@ Deno.serve(async (req: Request) => {
       const search = typeof body?.search === "string" && body.search.trim() ? body.search.trim() : null;
       const docType = typeof body?.doc_type === "string" && body.doc_type ? body.doc_type : null;
       const searchPattern = search ? `%${search}%` : null;
+      const plan = await getPlan(adminClient);
 
       // 1) spocitej pocet radku v kazdem shardu (se stejnym filtrem)
       const shardCounts: number[] = [];
-      for (const shard of SHARDS) {
+      for (const { shard, excludeIds } of plan) {
         const sql = await getSql(adminClient, shard);
         if (!sql) { shardCounts.push(0); continue; }
-        const whereType = docType ? sql`and d.doc_type = ${docType}` : sql``;
-        const whereSearch = searchPattern ? sql`and (d.title ilike ${searchPattern} or d.external_id ilike ${searchPattern})` : sql``;
-        // Radek 2026-09-02: is_current = true - jinak se ve vypisu Databaze tabu
-        // ukazuje aktualni I VSECHNY historicke/archivovane verze stejneho
-        // zakona jako samostatne radky vedle sebe (stejne cislo/rok), coz
-        // vypada jako duplicita. Historicke verze jsou dostupne pres funkci
-        // "historicka zneni" (as_of_date), ne pres tento bezny seznam.
-        const rows = await sql`select count(*)::int as count from documents d where d.is_current = true ${whereType} ${whereSearch}`;
-        shardCounts.push(rows[0]?.count ?? 0);
+        try {
+          const whereType = docType ? sql`and d.doc_type = ${docType}` : sql``;
+          const whereSearch = searchPattern ? sql`and (d.title ilike ${searchPattern} or d.external_id ilike ${searchPattern})` : sql``;
+          const whereEx = excludeIds.length > 0 ? sql`and d.id <> all(${excludeIds}::uuid[])` : sql``;
+          // Radek 2026-09-02: is_current = true - jinak se ve vypisu Databaze tabu
+          // ukazuje aktualni I VSECHNY historicke/archivovane verze stejneho
+          // zakona jako samostatne radky vedle sebe (stejne cislo/rok), coz
+          // vypada jako duplicita. Historicke verze jsou dostupne pres funkci
+          // "historicka zneni" (as_of_date), ne pres tento bezny seznam.
+          const rows = await sql`select count(*)::int as count from documents d where d.is_current = true ${whereType} ${whereSearch} ${whereEx}`;
+          shardCounts.push(rows[0]?.count ?? 0);
+        } catch {
+          shardCounts.push(0);
+        }
       }
       const total = shardCounts.reduce((a, b) => a + b, 0);
 
@@ -108,8 +168,8 @@ Deno.serve(async (req: Request) => {
       const data: Record<string, unknown>[] = [];
       let cum = 0;
       let remaining = limit;
-      for (let i = 0; i < SHARDS.length && remaining > 0; i++) {
-        const shard = SHARDS[i];
+      for (let i = 0; i < plan.length && remaining > 0; i++) {
+        const { shard, excludeIds } = plan[i];
         const count = shardCounts[i];
         const shardStart = cum;
         const shardEnd = cum + count;
@@ -121,24 +181,27 @@ Deno.serve(async (req: Request) => {
 
         const sql = await getSql(adminClient, shard);
         if (!sql) continue;
-        const whereType = docType ? sql`and d.doc_type = ${docType}` : sql``;
-        const whereSearch = searchPattern ? sql`and (d.title ilike ${searchPattern} or d.external_id ilike ${searchPattern})` : sql``;
-        const rows = await sql`
-          select d.id, d.title, d.doc_type, d.issuer, d.decision_date, d.url, d.external_id,
-                 d.embed_priority, d.is_current,
-                 coalesce(c.total, 0)::int as chunk_total,
-                 coalesce(c.embedded, 0)::int as chunk_embedded
-          from documents d
-          left join (
-            select document_id, count(*) as total, count(*) filter (where embedding is not null) as embedded
-            from chunks group by document_id
-          ) c on c.document_id = d.id
-          where d.is_current = true ${whereType} ${whereSearch}
-          order by d.predpis_rok asc nulls last, d.predpis_cislo asc nulls last, d.created_at desc
-          limit ${localLimit} offset ${localOffset}
-        `;
-        for (const r of rows) data.push({ ...r, shard });
-        remaining -= rows.length;
+        try {
+          const whereType = docType ? sql`and d.doc_type = ${docType}` : sql``;
+          const whereSearch = searchPattern ? sql`and (d.title ilike ${searchPattern} or d.external_id ilike ${searchPattern})` : sql``;
+          const whereEx = excludeIds.length > 0 ? sql`and d.id <> all(${excludeIds}::uuid[])` : sql``;
+          const rows = await sql`
+            select d.id, d.title, d.doc_type, d.issuer, d.decision_date, d.url, d.external_id,
+                   d.embed_priority, d.is_current,
+                   coalesce(c.total, 0)::int as chunk_total,
+                   coalesce(c.embedded, 0)::int as chunk_embedded
+            from documents d
+            left join (
+              select document_id, count(*) as total, count(*) filter (where embedding is not null) as embedded
+              from chunks group by document_id
+            ) c on c.document_id = d.id
+            where d.is_current = true ${whereType} ${whereSearch} ${whereEx}
+            order by d.predpis_rok asc nulls last, d.predpis_cislo asc nulls last, d.created_at desc
+            limit ${localLimit} offset ${localOffset}
+          `;
+          for (const r of rows) data.push({ ...r, shard });
+          remaining -= rows.length;
+        } catch { /* shard nedostupny - preskocit */ }
       }
 
       return jsonResponse({ data, count: total });
@@ -158,7 +221,7 @@ Deno.serve(async (req: Request) => {
 
       const documentId = body?.document_id;
       const shard = body?.shard;
-      if (!documentId || !SHARDS.includes(shard)) return jsonResponse({ error: "bad_request" }, 400);
+      if (!documentId || typeof shard !== "string" || !ALL_SHARDS.includes(shard)) return jsonResponse({ error: "bad_request" }, 400);
 
       const sql = await getSql(adminClient, shard);
       if (!sql) return jsonResponse({ error: "neon_unavailable" }, 502);
