@@ -17,6 +17,15 @@ function jsonResponse(body: unknown, status = 200) {
 const ESBIRKA_API_BASE = "https://api.e-sbirka.gov.cz";
 const CITATION_RE = /(\d+[a-z]?)\s*\/\s*(\d{4})/;
 
+// Radek 2026-11-22: spisova znacka soudniho rozhodnuti (napr. "6 As 108/2019",
+// "23 Cdo 1630/2025-568", "Pl. US 32/17") nebo ECLI se NESMI cist jako cislo
+// predpisu (drive se z "6 As 108/2019" stalo "108/2019 Sb."). Takove zadosti
+// se vyhledaji v databazi judikatury a jinak zustanou cekat pro rucni vyrizeni.
+const CASE_NO_RE =
+  /\b(\d{1,3})\s+([A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ][A-Za-zÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž]{1,6})\s+(\d{1,5})\s*\/\s*(\d{4})(?:\s*-\s*\d+)?/;
+const CASE_NO_US_RE = /\b((?:Pl\.|I{1,3}\.|IV\.)\s*ÚS(?:-st\.)?)\s*(\d{1,5})\s*\/\s*(\d{2,4})/;
+const ECLI_RE = /ECLI:CZ:[A-Z]+:\d{4}:[A-Za-z0-9.]+/i;
+
 // Stejne id jako radek v hlavni Supabase tabulce "sources" (code='esbirka').
 const SOURCE_ID = "5804ffaa-c5c6-4f35-b5c7-48da040ed457";
 
@@ -26,16 +35,18 @@ const NS_SUPABASE_URL = "https://ejjkyrprdzetxfwlkboa.supabase.co";
 const NS_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVqamt5cnByZHpldHhmd2xrYm9hIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQzOTczMDIsImV4cCI6MjA5OTk3MzMwMn0.7owC8Bdp6hSsiWZ8EvUnm2lHHxMAeJnxRLvvEzBjzlA";
 
-const SHARDS = ["do1997", "1998_2007", "2008_2020", "2021_dosud"] as const;
-type Shard = typeof SHARDS[number];
+// Radek 2026-10-08: zakony se ukladaji do RESHARDU (puvodni 4 rocnikove shardy
+// se uz nepouzivaji pro zapis). Novy predpis jde do prvniho reshardu s volnym
+// mistem, existujici se prepise tam, kde uz lezi.
+const RESHARDS = [
+  "reshard-01", "reshard-02", "reshard-03", "reshard-04", "reshard-05",
+  "reshard-06", "reshard-07", "reshard-08", "reshard-09",
+] as const;
 
-function bucketForYear(rok: number | null): Shard {
-  if (rok === null || Number.isNaN(rok)) return "2021_dosud";
-  if (rok <= 1997) return "do1997";
-  if (rok <= 2007) return "1998_2007";
-  if (rok <= 2020) return "2008_2020";
-  return "2021_dosud";
-}
+// Stejna pravidla rozpoctu jako scripts/reshard_and_clean_zakony.py:
+// 512 MB limit - 50 MB rezerva, minus ~2.8 KB na kazdy chunk (budouci embedding).
+const SHARD_BUDGET_BYTES = 462 * 1024 * 1024;
+const EMBED_BYTES_PER_CHUNK = 2800;
 
 function parsePredpis(externalId: string): { cislo: number | null; rok: number | null } {
   const m = externalId.match(/^(\d+)\/(\d{4})/);
@@ -53,10 +64,60 @@ async function getNeonSql(
   return postgres(url, { max: 1, idle_timeout: 10, connect_timeout: 6, prepare: false });
 }
 
+// Najde reshard, kde predpis (source_id + external_id) uz existuje; jinak vrati
+// prvni reshard s volnym mistem. Vraceny sql klient zustava otevreny (zavira
+// ho volajici), ostatni se zavrou.
+async function locateReshard(
+  adminClient: ReturnType<typeof createClient>,
+  externalId: string
+): Promise<{ shard: string; sql: ReturnType<typeof postgres>; existingId: string | null } | null> {
+  const candidates: { shard: string; sql: ReturnType<typeof postgres> }[] = [];
+  for (const shard of RESHARDS) {
+    const sql = await getNeonSql(adminClient, "get_neon_zakony_db_url", { p_shard: shard });
+    if (sql) candidates.push({ shard, sql });
+  }
+
+  let found: { shard: string; sql: ReturnType<typeof postgres>; existingId: string | null } | null = null;
+  let room: { shard: string; sql: ReturnType<typeof postgres>; existingId: string | null } | null = null;
+  for (const c of candidates) {
+    try {
+      const ex = await c.sql`
+        select id from documents where source_id = ${SOURCE_ID} and external_id = ${externalId}
+      `;
+      if (ex.length > 0) {
+        found = { shard: c.shard, sql: c.sql, existingId: ex[0].id as string };
+        break;
+      }
+      if (!room) {
+        const sz = await c.sql`
+          select pg_database_size(current_database())::float8 as sz, (select count(*) from chunks)::float8 as ch
+        `;
+        if (Number(sz[0].sz) < SHARD_BUDGET_BYTES - Number(sz[0].ch) * EMBED_BYTES_PER_CHUNK) {
+          room = { shard: c.shard, sql: c.sql, existingId: null };
+        }
+      }
+    } catch {
+      /* shard nedostupny, zkus dalsi */
+    }
+  }
+
+  const chosen = found ?? room;
+  for (const c of candidates) {
+    if (!chosen || c.sql !== chosen.sql) {
+      try { await c.sql.end({ timeout: 2 }); } catch { /* ignore */ }
+    }
+  }
+  return chosen;
+}
+
+function cleanHtml(t: string): string {
+  return (t || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function guessDocType(nazev: string): string {
   const n = (nazev || "").toLowerCase();
   if (n.startsWith("vyhláška")) return "vyhlaska";
-  if (n.startsWith("nař�mzení")) return "narizeni";
+  if (n.startsWith("nařízení")) return "narizeni";
   if (n.startsWith("opatření")) return "opatreni";
   if (n.startsWith("sdělení")) return "jiny_predpis";
   if (n.startsWith("zákon")) return "zakon";
@@ -79,7 +140,7 @@ function plainText(xhtml: string): string {
 
 // Diakritiku pisu jako \uXXXX escape sekvence primo v regexu/retezcich, aby
 // se predeslo problemum s prenosem UTF-8 znaku pres nastroj (opakovane
-// zjisteny mojibake bug pri psani ceskych znaku do JS retezce timto kanalem).
+// zjisteny mojibake bug pri psani ceskych znaku do JS retezcu timto kanalem).
 const EU_REG_RE = new RegExp(
   "nařízení\\s+(?:evropského parlamentu a rady|rady|komise)?[^0-9(]{0,20}\\((EU|ES|EHS|Euratom)\\)\\s*č\\.?\\s*(\\d{1,4})\\s*/\\s*(\\d{2,4})",
   "i"
@@ -296,7 +357,7 @@ async function handleEuRegulation(
 // odstranime, hledani v ostatnich databazich je mnohem presnejsi.
 const GENERIC_PREFIXES = new Set([
   "metodika", "metodiky", "pokyn", "pokyny", "zakon", "zákon", "vyhlaska", "vyhláška",
-  "narizeni", "nař�mzení", "opatreni", "opatření", "sdeleni", "sdělení",
+  "narizeni", "nařízení", "opatreni", "opatření", "sdeleni", "sdělení",
   "predpis", "předpis", "judikat", "judikát", "rozhodnuti", "rozhodnutí",
 ]);
 
@@ -312,7 +373,7 @@ type FoundElsewhere = { source: string; title: string; url: string | null };
 
 // Prohleda vsechny ostatni databaze podle nazvu (title ILIKE %term%) - hlavni
 // Supabase, druhy Supabase projekt (NS/NSS/UOHS), Neon MF metodiky, Neon FS
-// metodiky a vsechny 4 Neon zakony shardy. Vraci
+// metodiky, Neon Celni sprava metodiky a vsechny Neon zakony reshardy. Vraci
 // prvni shodu, nebo null.
 async function searchOtherDatabases(
   adminClient: ReturnType<typeof createClient>,
@@ -364,20 +425,20 @@ async function searchOtherDatabases(
     if (sql) {
       try {
         const rows = await sql`select title, url from documents where title ilike ${pattern} limit 1`;
-        if (rows.length > 0) return { source: "Metodika Celn�: správy", title: rows[0].title, url: rows[0].url ?? null };
+        if (rows.length > 0) return { source: "Metodika Celní správy", title: rows[0].title, url: rows[0].url ?? null };
       } finally {
         await sql.end({ timeout: 2 });
       }
     }
   } catch { /* ignore */ }
 
-  for (const shard of SHARDS) {
+  for (const shard of RESHARDS) {
     try {
       const sql = await getNeonSql(adminClient, "get_neon_zakony_db_url", { p_shard: shard });
       if (sql) {
         try {
           const rows = await sql`select title, url from documents where title ilike ${pattern} and is_current = true limit 1`;
-          if (rows.length > 0) return { source: `Zákony (Neon, shard ${shard})`, title: rows[0].title, url: rows[0].url ?? null };
+          if (rows.length > 0) return { source: `Zákony (Neon, ${shard})`, title: rows[0].title, url: rows[0].url ?? null };
         } finally {
           await sql.end({ timeout: 2 });
         }
@@ -409,6 +470,59 @@ async function tryFallbackSearch(
     }
   }
   return found;
+}
+
+// Hleda soudni rozhodnuti podle spisove znacky / ECLI v databazi judikatury
+// (NS/NSS/vrchni soudy): nejdriv v nazvu dokumentu, pak v textu chunku.
+async function findCourtDecision(terms: string[]): Promise<FoundElsewhere | null> {
+  const nsClient = createClient(NS_SUPABASE_URL, NS_ANON_KEY);
+  for (const term of terms) {
+    if (!term) continue;
+    const pattern = `%${term}%`;
+    try {
+      const { data } = await nsClient.from("documents").select("title, url").ilike("title", pattern).limit(1);
+      if (data && data.length > 0) {
+        return { source: "judikatura NS/NSS/vrchní soudy", title: data[0].title, url: data[0].url ?? null };
+      }
+    } catch { /* ignore */ }
+  }
+  for (const term of terms) {
+    if (!term) continue;
+    const pattern = `%${term}%`;
+    try {
+      const { data: ch } = await nsClient.from("chunks").select("document_id").ilike("content", pattern).limit(1);
+      if (ch && ch.length > 0) {
+        const { data: d } = await nsClient.from("documents").select("title, url").eq("id", ch[0].document_id).limit(1);
+        if (d && d.length > 0) {
+          return { source: "judikatura NS/NSS/vrchní soudy", title: d[0].title, url: d[0].url ?? null };
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+async function handleCourtDecision(
+  adminClient: ReturnType<typeof createClient>,
+  requestId: string,
+  caseNo: string | null,
+  ecli: string | null
+): Promise<Response> {
+  const label = [caseNo, ecli].filter(Boolean).join(" / ");
+  const found = await findCourtDecision([ecli ?? "", caseNo ?? ""]);
+  if (found) {
+    await adminClient.from("predpis_requests").update({
+      status: "fetched",
+      note: `Soudní rozhodnutí (${label}) je již v databázi judikatury: ${found.source} - "${found.title}"${found.url ? " (" + found.url + ")" : ""}. Vyhledávat v něm půjde po zaembedování příslušného zdroje.`,
+      processed_at: new Date().toISOString(),
+    }).eq("id", requestId);
+    return jsonResponse({ success: true, result: "found_elsewhere", source: found.source, title: found.title, url: found.url });
+  }
+  // Zadost zustava ve stavu "pending" (admin ji uvidi), jen s poznamkou.
+  await adminClient.from("predpis_requests").update({
+    note: `Jde o soudní rozhodnutí (${label}), nikoli o předpis, a v databázi judikatury nebylo nalezeno. Import z e-Sbírky se nepoužívá (e-Sbírka obsahuje jen předpisy). Vyřídit ručně: dohledat rozhodnutí na nsoud.cz / nssoud.cz / nalus.usoud.cz a naimportovat.`,
+  }).eq("id", requestId);
+  return jsonResponse({ success: true, result: "manual_required", case_number: caseNo, ecli });
 }
 
 Deno.serve(async (req: Request) => {
@@ -446,11 +560,24 @@ Deno.serve(async (req: Request) => {
       .single();
     if (reqErr || !reqRow) return jsonResponse({ error: "not_found", message: "Žádost nenalezena." }, 404);
 
-    // Nejdriv zkontrolovat, jestli nejde o unijni predpis (nařízení Rady/
-    // Komise/EP) - ty e-Sbírka vubec nezna, musi jit pres EUR-Lex.
+    // Nejdriv zkontrolovat, jestli nejde o unijni predpis (narizeni Rady/
+    // Komise/EP) - ty e-Sbirka vubec nezna, musi jit pres EUR-Lex.
     const euMatch = EU_REG_RE.exec(reqRow.query_text);
     if (euMatch) {
       return await handleEuRegulation(adminClient, requestId, reqRow.query_text, euMatch, callerId);
+    }
+
+    // Spisova znacka soudu / ECLI = soudni rozhodnuti, ne predpis (viz CASE_NO_RE).
+    const caseM = CASE_NO_RE.exec(reqRow.query_text);
+    const caseUsM = caseM ? null : CASE_NO_US_RE.exec(reqRow.query_text);
+    const ecliM = ECLI_RE.exec(reqRow.query_text);
+    if (caseM || caseUsM || ecliM) {
+      const caseNo = caseM
+        ? `${caseM[1]} ${caseM[2]} ${caseM[3]}/${caseM[4]}`
+        : caseUsM
+          ? `${caseUsM[1].replace(/\s+/g, " ")} ${caseUsM[2]}/${caseUsM[3]}`
+          : null;
+      return await handleCourtDecision(adminClient, requestId, caseNo, ecliM ? ecliM[0] : null);
     }
 
     const m = CITATION_RE.exec(reqRow.query_text);
@@ -591,21 +718,19 @@ Deno.serve(async (req: Request) => {
     }
 
     const { cislo: predpisCislo, rok: predpisRok } = parsePredpis(externalId);
-    const shard = bucketForYear(predpisRok);
-    const sql = await getNeonSql(adminClient, "get_neon_zakony_db_url", { p_shard: shard });
-    if (!sql) {
-      return jsonResponse({ error: "neon_unavailable", message: `Nepodařilo se připojit k Neon shardu ${shard}.` }, 502);
+    const target = await locateReshard(adminClient, externalId);
+    if (!target) {
+      return jsonResponse({ error: "neon_unavailable", message: "Nepodařilo se připojit k žádnému reshardu s volným místem." }, 502);
     }
+    const shard = target.shard;
+    const sql = target.sql;
 
     let docId: string;
     try {
-      const existingRows = await sql`
-        select id from documents where source_id = ${SOURCE_ID} and external_id = ${externalId}
-      `;
       const docUrl = `https://e-sbirka.cz${staleUrl}`;
 
-      if (existingRows.length > 0) {
-        docId = existingRows[0].id;
+      if (target.existingId) {
+        docId = target.existingId;
         await sql`delete from chunks where document_id = ${docId}`;
         await sql`
           update documents set
@@ -620,19 +745,26 @@ Deno.serve(async (req: Request) => {
         await sql`
           insert into documents (
             id, source_id, external_id, doc_type, title, url, status,
-            is_current, embed_priority, effective_date, predpis_cislo, predpis_rok
+            is_current, embed_priority, effective_date, predpis_cislo, predpis_rok,
+            content_hash
           ) values (
             ${docId}, ${SOURCE_ID}, ${externalId}, ${docType}, ${title}, ${docUrl}, 'platny',
-            true, 300, ${effectiveDate}, ${predpisCislo}, ${predpisRok}
+            true, 300, ${effectiveDate}, ${predpisCislo}, ${predpisRok},
+            '__resharded_cleaned_v1__'
           )
         `;
       }
 
-      const chunkRows = groups.map((g, i) => [crypto.randomUUID(), docId, i, g.heading, g.content]);
+      const chunkRows = groups.map((g, i) => [crypto.randomUUID(), docId, i, g.heading, cleanHtml(g.content)]);
       if (chunkRows.length > 0) {
         await sql`
           insert into chunks (id, document_id, chunk_index, heading, content)
           values ${sql(chunkRows)}
+        `;
+        // vyhledavaci sloupec (stemovany text) - stejne jako u ostatnich dokumentu v reshardech
+        await sql`
+          update chunks set search_tsv = to_tsvector('simple', cz_search_text(content))
+          where document_id = ${docId}
         `;
       }
     } finally {
@@ -641,7 +773,7 @@ Deno.serve(async (req: Request) => {
 
     await adminClient.from("predpis_requests").update({
       status: "fetched",
-      note: `Naimportováno ${groups.length} ${usedFallback ? "částí" : "paragrafů (§)"} - "${title}" (Neon shard ${shard}). Vyhledávatelné bude po nejbližším běhu embeddingu.`,
+      note: `Naimportováno ${groups.length} ${usedFallback ? "částí" : "paragrafů (§)"} - "${title}" (Neon ${shard}). Vyhledávatelné bude po nejbližším běhu embeddingu.`,
       processed_at: new Date().toISOString(),
     }).eq("id", requestId);
 

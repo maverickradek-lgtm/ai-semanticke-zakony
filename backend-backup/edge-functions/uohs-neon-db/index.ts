@@ -1,5 +1,10 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import postgres from "npm:postgres";
+import postgresLib from "npm:postgres";
+
+// Neon connection string obsahuje channel_binding=require, ktery Deno runtime Supabase
+// (postgres.js) nezvlada (CHANNEL_BINDING_REQUIRED) - parametr pred pripojenim odstranime.
+const postgres = ((url: string, opts?: any) =>
+  postgresLib(url.replace(/([?&])channel_binding=[^&]*&?/, "$1").replace(/[?&]$/, ""), opts)) as typeof postgresLib;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -70,7 +75,16 @@ Deno.serve(async (req: Request) => {
       const offset = Math.max(parseInt(body?.offset, 10) || 0, 0);
       const search = typeof body?.search === "string" && body.search.trim() ? body.search.trim() : null;
       const searchPattern = search ? `%${search}%` : null;
-      const whereSearch = searchPattern ? sql`and (d.title ilike ${searchPattern} or d.external_id ilike ${searchPattern})` : sql``;
+      // Normalizovane hledani spisove znacky: bez mezer, bez predpony "sp. zn."
+      const normSearch = search ? search.replace(/sp\.?\s*zn\.?/gi, "").replace(/[\s ]/g, "") : "";
+      const normPattern = normSearch.length >= 4 ? `%${normSearch}%` : null;
+      const whereSearch = searchPattern
+        ? (normPattern
+          ? sql`and (d.title ilike ${searchPattern} or d.external_id ilike ${searchPattern}
+                 or regexp_replace(coalesce(d.title,''), '[\s ]', '', 'g') ilike ${normPattern}
+                 or regexp_replace(coalesce(d.external_id,''), '[\s ]', '', 'g') ilike ${normPattern})`
+          : sql`and (d.title ilike ${searchPattern} or d.external_id ilike ${searchPattern})`)
+        : sql``;
 
       const countRows = await sql`select count(*)::int as count from documents d where d.source = ${source} ${whereSearch}`;
       const total = countRows[0]?.count ?? 0;
@@ -78,7 +92,7 @@ Deno.serve(async (req: Request) => {
       const rows = await sql`
         select d.id, d.title, d.url, d.decision_date, d.is_current, d.external_id, d.issuer, d.status,
                coalesce(c.total, 0)::int as chunk_total,
-               coalese(c.embedded, 0)::int as chunk_embedded
+               coalesce(c.embedded, 0)::int as chunk_embedded
         from documents d
         left join (
           select document_id, count(*) as total, count(*) filter (where embedding is not null) as embedded
