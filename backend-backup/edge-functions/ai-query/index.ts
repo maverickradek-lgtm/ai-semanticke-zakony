@@ -1,6 +1,7 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import postgresLib from "npm:postgres";
 import { applyEffectClauses, czDate, dedupeMatches, extractAsOfDate, lawBase, resolveVersions, versionStart, type RunSql } from "./versions.ts";
+import { appendLexical, lexicalSearch, matchChunksSql, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
 import { fetchWithTimeout, geminiHeaders, hydrateContent, queryJudikatChunks, queryNsChunks, tavilyHeaders } from "./remote.ts";
 
 // Neon connection stringy obsahuji channel_binding=require, ktere Deno runtime Supabase
@@ -28,7 +29,7 @@ const MAX_HISTORY_TURNS = 4;
 
 
 
-export type CtxItem = { doc_title: string; doc_url: string | null; doc_type: string; heading: string | null; content: string; id?: string; similarity?: number; document_id?: string; shard?: string; regime?: string; law_base?: string | null; effective_from?: string | null };
+export type CtxItem = { doc_title: string; doc_url: string | null; doc_type: string; heading: string | null; content: string; id?: string; similarity?: number; document_id?: string; shard?: string; regime?: string; law_base?: string | null; effective_from?: string | null; lexical?: boolean };
 export type NsMatch = CtxItem & { similarity: number };
 type HistoryTurn = { question: string; answer: string };
 
@@ -44,17 +45,18 @@ const SPECIALIZED_DOC_TYPES = new Set([
 ]);
 
 const SPECIALIZED_DOMAIN_HINTS: Record<string, RegExp> = {
-  rozhodnuti_uohs: /\bÚOHS\b|hospod[aá]řsk[ée] sout[eě][žz]|ve[rř]ejn[ée] zak[aá]zky|kart[ea]l/i,
-  soudni_prezkum_uohs: /\bÚOHS\b|hospod[aá]řsk[ée] sout[eě][žz]|ve[rř]ejn[ée] zak[aá]zky/i,
+  // \b v JS nezna pismena s diakritikou, "\bÚOHS\b" proto nikdy nesedelo.
+  rozhodnuti_uohs: /(?<!\p{L})ÚOHS(?!\p{L})|hospod[aá]řsk[ée] sout[eě][žz]|ve[rř]ejn[ée] zak[aá]zky|kart[ea]l/iu,
+  soudni_prezkum_uohs: /(?<!\p{L})ÚOHS(?!\p{L})|hospod[aá]řsk[ée] sout[eě][žz]|ve[rř]ejn[ée] zak[aá]zky/iu,
   metodika_ifrs: /\bIFRS\b|\bIAS\b|mezin[aá]rodn[ií] ú[cč]etn[ií]/i,
-  cus_podnikatele: /\b[cč][uú]\.?s\.?\b|[cč]esk[eé] ú[cč]etn[ií] standard/i,
+  cus_podnikatele: /(?<!\p{L})[cč][uú]\.?s(?!\p{L})|[cč]esk\p{L}* ú[cč]etn\p{L}* standard/iu,
   predpis_eu: /\bEU\b|evropsk[aá] unie|na[rř][ií]zen[ií] \(EU\)|sm[eě]rnice/i,
   metodika_fs: /finan[cč]n[ií] spr[aá]v|da[nň]ov|\bDPH\b/i,
   metodika_celni: /celn[ií]|\bcla\b/i,
   metodika_mv: /minist?erstv[ao] vnitra|ve[rř]ejn[aá] spr[aá]va/i,
-  metodika_eru: /energetick[yý] regula[cč]n[ií]|\bERÚ\b|energetik/i,
+  metodika_eru: /energetick[yý] regula[cč]n[ií]|(?<!\p{L})ERÚ(?!\p{L})|energetik/iu,
   metodika_mmr: /stavebn[ií] z[aá]kon|[uú]zemn[ií] pl[aá]n|minist?erstv[ao] pro m[ií]stn[ií] rozvoj/i,
-  metodika_uoou: /osobn[ií] [uú]daj|\bGDPR\b|\bÚOOÚ\b/i,
+  metodika_uoou: /osobn\p{L}* [uú]daj|(?<!\p{L})GDPR(?!\p{L})|(?<!\p{L})ÚOOÚ(?!\p{L})/iu,
   metodika: /metodik/i,
 };
 
@@ -731,11 +733,7 @@ async function queryZakonyNeonShard(
     const sql = await getNeonZakonySql(adminClient, shard);
     if (!sql) return [];
     const vecStr = `[${embedding.join(",")}]`;
-    const queryPromise = sql`
-      select m.*, d.external_id, d.version_iri, d.valid_from::text as valid_from
-      from match_chunks(${vecStr}::vector, ${matchCount}, 0.55, null::date) m
-      join documents d on d.id = m.document_id
-    `;
+    const queryPromise = matchChunksSql(sql, vecStr, matchCount);
     const rows = await Promise.race([
       queryPromise,
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`neon_zakony_${shard}_timeout`)), NEON_TIMEOUT_MS)),
@@ -776,19 +774,37 @@ async function queryZakonyNeonChunks(
   adminClient: ReturnType<typeof createClient>,
   embedding: number[],
   matchCount: number,
-  asOfDate: string | null
-): Promise<{ matches: NsMatch[]; missing: string[] }> {
+  asOfDate: string | null,
+  query: string
+): Promise<{ matches: NsMatch[]; lexical: NsMatch[]; missing: string[] }> {
   const mode = await getZakonyShardMode(adminClient);
   const oldShards = mode === "reshard" ? [] : ZAKONY_OLD_SHARDS;
   const newShards = mode === "old" ? [] : ZAKONY_RESHARDS;
   const shards = [...newShards, ...oldShards];
-  const found = (await Promise.all(
-    shards.map((shard) => queryZakonyNeonShard(adminClient, shard, embedding, matchCount))
-  )).flat();
+  const runSql = makeRunSql(adminClient);
+  const [found, lexical] = await Promise.all([
+    Promise.all(shards.map((shard) => queryZakonyNeonShard(adminClient, shard, embedding, matchCount))).then((r) => r.flat()),
+    lexicalSearch(runSql, newShards, query, embedding),
+  ]);
   const target = asOfDate ?? new Date().toISOString().slice(0, 10);
-  const resolved = await resolveVersions(makeRunSql(adminClient), shards, found, target, !!asOfDate);
+  const resolved = await resolveVersions(runSql, shards, [...found, ...lexical], target, !!asOfDate);
   // Dokument muze byt docasne ve vice shardech - po sjednoceni zneni deduplikace podle nazev+nadpis.
-  return { matches: dedupeMatches(resolved.matches), missing: resolved.missing };
+  return {
+    matches: dedupeMatches(resolved.matches.filter((m) => !m.lexical)),
+    lexical: dedupeMatches(resolved.matches.filter((m) => m.lexical)),
+    missing: resolved.missing,
+  };
+}
+
+// Nahradni hledani, kdyz neni k dispozici embedding dotazu (napr. vycerpana kvota Gemini).
+async function lexicalFallbackSearch(
+  adminClient: ReturnType<typeof createClient>, query: string, asOfDate: string | null
+): Promise<{ matches: NsMatch[]; missing: string[] }> {
+  const mode = await getZakonyShardMode(adminClient);
+  const runSql = makeRunSql(adminClient);
+  const lexical = await lexicalSearch(runSql, ZAKONY_RESHARDS, query, null);
+  const shards = mode === "reshard" ? ZAKONY_RESHARDS : [...ZAKONY_RESHARDS, ...ZAKONY_OLD_SHARDS];
+  return await resolveVersions(runSql, shards, lexical, asOfDate ?? new Date().toISOString().slice(0, 10), !!asOfDate);
 }
 
 // Regime guard (2026-12-12): paragraf se stejnym slovnim zneni muze patrit do jine casti zakona
@@ -960,7 +976,7 @@ Deno.serve(async (req: Request) => {
     // domenovym vahovanim a orezanim na top-20. Nic z bezneho provozu to
     // neovlivnuje - spousti se jen kdyz nekdo explicitne posle debug:true.
     const debugMode = !!body?.debug;
-    const debugZakonyMatchCount = (debugMode && typeof body?.debug_zakony_match_count === "number") ? body.debug_zakony_match_count : 5;
+    const debugZakonyMatchCount = (debugMode && typeof body?.debug_zakony_match_count === "number") ? body.debug_zakony_match_count : ZAKONY_PER_SHARD;
 
     const { data: geminiKey, error: keyErr } = await adminClient.rpc("get_user_gemini_key", {
       p_user_id: userId,
@@ -1044,7 +1060,14 @@ Deno.serve(async (req: Request) => {
       if (!embedRes || !embedRes.ok) {
         embeddingUnavailable = true;
         const embedErrText = embedRes ? await embedRes.text().catch(() => "") : "";
-        const fallbackItems = await keywordFallbackSearch(userClient, query, docTypes);
+        // Texty zakonu jsou v Neonu; tabulky chunks/documents v Supabase jsou prazdne.
+        let fallbackItems: CtxItem[] = [];
+        if (!docTypes || docTypes.includes("zakon")) {
+          const lex = await lexicalFallbackSearch(adminClient, query, asOfDate);
+          fallbackItems = lex.matches;
+          missingAsOf = lex.missing;
+        }
+        if (fallbackItems.length === 0) fallbackItems = await keywordFallbackSearch(userClient, query, docTypes);
         if (fallbackItems.length > 0) {
           usedKeywordFallback = true;
           matches = fallbackItems;
@@ -1091,7 +1114,7 @@ Deno.serve(async (req: Request) => {
             includeMetodiky ? queryMmrMetodikyChunks(adminClient, embedding, 5) : Promise.resolve([]),
             includeMetodiky ? queryUoouMetodikyChunks(adminClient, embedding, 5) : Promise.resolve([]),
             includeIfrs ? queryIfrsChunks(adminClient, embedding, 5) : Promise.resolve([]),
-            includeZakony ? queryZakonyNeonChunks(adminClient, embedding, debugZakonyMatchCount, asOfDate) : Promise.resolve({ matches: [], missing: [] }),
+            includeZakony ? queryZakonyNeonChunks(adminClient, embedding, debugZakonyMatchCount, asOfDate, query) : Promise.resolve({ matches: [], lexical: [], missing: [] }),
           ]);
           const zakonyNeonMatches = zakonyNeon.matches;
           missingAsOf = zakonyNeon.missing;
@@ -1127,6 +1150,7 @@ Deno.serve(async (req: Request) => {
             matches = [...mainMatches, ...nsMatches, ...judikatMatches, ...zakonyNeonMatches, ...specializedWeightedArrays.flat()]
               .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
               .slice(0, 20);
+            matches = appendLexical(matches, zakonyNeon.lexical);
 
             if (debugMode) {
               const allRaw = [...mainMatches, ...nsMatches, ...judikatMatches, ...zakonyNeonMatches, ...specializedWeightedArrays.flat()]
@@ -1135,6 +1159,7 @@ Deno.serve(async (req: Request) => {
                 debug: true,
                 query,
                 total_candidates: allRaw.length,
+                lexical: zakonyNeon.lexical.map((m) => ({ doc_title: m.doc_title, heading: m.heading, similarity: m.similarity })),
                 candidates: allRaw.map((m) => ({ doc_title: m.doc_title, heading: m.heading, doc_type: (m as any).doc_type, similarity: m.similarity })),
               }, 200);
             }
@@ -1195,7 +1220,7 @@ Deno.serve(async (req: Request) => {
       .map((m, i) => {
         const isDirectMatch = i < directItems.length;
         const sim = (m as any).similarity;
-        const simNote = !isDirectMatch && typeof sim === "number" ? ` (odhad relevance sémantického vyhledávání: ${Math.round(sim * 100)} %)` : "";
+        const simNote = !isDirectMatch && typeof sim === "number" && sim > 0 ? ` (odhad relevance sémantického vyhledávání: ${Math.round(sim * 100)} %)` : "";
         return `[${i + 1}]${isDirectMatch ? " (Přesná shoda podle čísla předpisu)" : ""}${simNote} ${m.doc_title}${m.heading ? " - " + m.heading : ""}${m.regime ? " [oblast úpravy: " + m.regime + "]" : ""}${notYetEffective(m) ? ` [ÚČINNÉ AŽ OD ${czDate(m.effective_from!)}]` : ""}\n${m.content}`;
       })
       .join("\n\n");
@@ -1333,7 +1358,7 @@ Deno.serve(async (req: Request) => {
     } else {
       const genJson = await genRes.json();
       const candidate = genJson?.candidates?.[0];
-      answer = candidate?.content?.parts?.map((p: any) => p.text).join("\n") ?? "";
+      answer = candidate?.content?.parts?.map((p: any) => p.text ?? "").join("") ?? "";
       usage = genJson?.usageMetadata ?? {};
     }
 
@@ -1355,6 +1380,7 @@ Deno.serve(async (req: Request) => {
 
     // P0-2 (2026-12-12): znacky [n], ktere neodpovidaji zadne nalezene polozce, tise odstranime a nahlasime
     let invalidCitationsRemoved = 0;
+    answer = splitGroupedCitations(answer);
     answer = answer.replace(/\[(W?)(\d+)\]/g, (full: string, w: string, n: string) => {
       const k = parseInt(n, 10);
       const ok = w === "W" ? (k >= 1 && k <= webSources.length) : (k >= 1 && k <= combined.length);
