@@ -1,7 +1,7 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import postgresLib from "npm:postgres";
 import { applyEffectClauses, czDate, dedupeMatches, extractAsOfDate, lawBase, resolveVersions, versionStart, type RunSql } from "./versions.ts";
-import { appendLexical, lexicalSearch, matchChunksSql, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
+import { appendLexical, capLongItems, lexicalSearch, matchChunksSql, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
 import { fetchWithTimeout, geminiHeaders, hydrateContent, queryJudikatChunks, queryNsChunks, tavilyHeaders } from "./remote.ts";
 
 // Neon connection stringy obsahuji channel_binding=require, ktere Deno runtime Supabase
@@ -1212,6 +1212,7 @@ Deno.serve(async (req: Request) => {
     for (const it of combined) it.regime = ozRegimeLabel(it);
 
     await hydrateContent(combined, supabaseUrl, serviceKey);
+    capLongItems(combined);
     await applyEffectClauses(makeRunSql(adminClient), combined);
     const targetDate = asOfDate ?? new Date().toISOString().slice(0, 10);
     const notYetEffective = (m: CtxItem) => !!m.effective_from && m.effective_from > targetDate;

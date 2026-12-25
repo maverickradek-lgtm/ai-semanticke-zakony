@@ -11,6 +11,8 @@ export const ZAKONY_PER_SHARD = 15;
 const HNSW_EF_SEARCH = "200";
 const LEXICAL_PER_SHARD = 6;
 const LEXICAL_TOTAL = 6;
+// Nektere useky (novely, prilohy) maji az 10 MB; takovy kontext Gemini odmitne.
+const MAX_ITEM_CHARS = 20_000;
 // Zruseny obchodni zakonik ma v databazi is_current = true; hledani podle slov
 // ho nema pridavat, pokud se na nej uzivatel vyslovne nepta.
 const REPEALED_LAWS = ["513/1991 Sb."];
@@ -50,6 +52,7 @@ export async function lexicalSearch(
       join documents d on d.id = c.document_id
       where d.is_current = true and d.doc_type <> 'duvodova_zprava'
         and not (d.external_id = any(${skip}::text[]))
+        and length(c.content) <= ${MAX_ITEM_CHARS}
       order by rank desc
       limit ${LEXICAL_PER_SHARD}
     `)).map((r) => ({ ...r, shard }))
@@ -77,6 +80,12 @@ export async function lexicalSearch(
 export function appendLexical<T extends { doc_title: string; heading: string | null }>(top: T[], lexical: T[]): T[] {
   const have = new Set(top.map((m) => `${m.doc_title}|${m.heading ?? ""}`));
   return [...top, ...lexical.filter((m) => !have.has(`${m.doc_title}|${m.heading ?? ""}`))];
+}
+
+export function capLongItems(items: { content: string }[]): void {
+  for (const it of items) {
+    if (it.content && it.content.length > MAX_ITEM_CHARS) it.content = it.content.slice(0, MAX_ITEM_CHARS) + " … [text zkrácen]";
+  }
 }
 
 // --- Citace ---
