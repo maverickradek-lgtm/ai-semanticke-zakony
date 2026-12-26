@@ -1,7 +1,7 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import postgresLib from "npm:postgres";
 import { applyEffectClauses, czDate, dedupeMatches, extractAsOfDate, lawBase, resolveVersions, versionStart, type RunSql } from "./versions.ts";
-import { appendLexical, capLongItems, lexicalSearch, matchChunksSql, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
+import { appendLexical, capLongItems, lexicalSearch, linkedAppendices, matchChunksSql, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
 import { fetchWithTimeout, geminiHeaders, hydrateContent, queryJudikatChunks, queryNsChunks, tavilyHeaders } from "./remote.ts";
 
 // Neon connection stringy obsahuji channel_binding=require, ktere Deno runtime Supabase
@@ -1208,6 +1208,11 @@ Deno.serve(async (req: Request) => {
         const n = ozParagraphNumber(combined[i]);
         if (n !== null && n >= OZ_EXCLUDE_FOR_APARTMENT_FROM && n <= OZ_EXCLUDE_FOR_APARTMENT_TO) combined.splice(i, 1);
       }
+    }
+    for (const it of await linkedAppendices(makeRunSql(adminClient), query, combined)) {
+      const key = `${it.doc_title}|${it.heading}`;
+      if (!seenKeys.has(key)) combined.push(it);
+      seenKeys.add(key);
     }
     for (const it of combined) it.regime = ozRegimeLabel(it);
 
