@@ -1,4 +1,4 @@
-import type { NsMatch } from "./index.ts";
+import type { CtxItem, NsMatch } from "./index.ts";
 import { lawBase, versionStart, type RunSql } from "./versions.ts";
 
 // --- Hledani v zakonech: sirsi vyber + hledani podle slov (2026-12-25) ---
@@ -82,6 +82,56 @@ export function appendLexical<T extends { doc_title: string; heading: string | n
   return [...top, ...lexical.filter((m) => !have.has(`${m.doc_title}|${m.heading ?? ""}`))];
 }
 
+// --- Prilohy, na ktere nalezeny paragraf odkazuje (2026-12-26) ---
+// Napr. sazba DPH je v § 47, ale seznam sluzeb v priloze. Priloha se bere z TEHOZ
+// zneni predpisu jako paragraf, funguje proto i u dotazu k datu.
+const MAX_APPENDICES = 4;
+
+export function appendixHeadings(content: string): string[] {
+  const out = new Set<string>();
+  for (const m of content.matchAll(/přílo[hz]\p{L}*\s+č\.\s*(\d+[a-z]?(?:\s*(?:,|a|nebo)\s*\d+[a-z]?(?![\p{L}\d]))*)/giu)) {
+    for (const n of m[1].match(/\d+[a-z]?/g) ?? []) out.add(`Příloha č. ${n}`);
+  }
+  return Array.from(out);
+}
+
+export async function linkedAppendices(runSql: RunSql, query: string, items: CtxItem[]): Promise<CtxItem[]> {
+  const byShard = new Map<string, Map<string, { item: CtxItem; headings: Set<string> }>>();
+  for (const it of items) {
+    if (!it.shard || !it.document_id || it.doc_type === "duvodova_zprava") continue;
+    const headings = appendixHeadings(it.content ?? "");
+    if (headings.length === 0) continue;
+    const docs = byShard.get(it.shard) ?? new Map();
+    const entry = docs.get(it.document_id) ?? { item: it, headings: new Set<string>() };
+    for (const h of headings) entry.headings.add(h);
+    docs.set(it.document_id, entry);
+    byShard.set(it.shard, docs);
+  }
+  const rows = (await Promise.all(Array.from(byShard, async ([shard, docs]) => {
+    const headings = Array.from(new Set(Array.from(docs.values()).flatMap((d) => Array.from(d.headings))));
+    const found = await runSql(shard, (sql) => sql`
+      with q as materialized (
+        select (select string_agg(lexeme, ' | ')
+                from unnest(to_tsvector('simple', cz_search_text(${query}::text)))
+                where length(lexeme) >= 4 and lexeme ~ '^[[:alnum:]]+$')::tsquery as o
+      )
+      select c.document_id::text as document_id, c.heading,
+             string_agg(c.content, ' ' order by c.chunk_index) as content,
+             max(ts_rank(c.search_tsv, q.o, 1)) as rank
+      from q join chunks c on c.document_id = any(${Array.from(docs.keys())}::uuid[]) and c.heading = any(${headings}::text[])
+      group by c.document_id, c.heading
+      having bool_or(c.search_tsv @@ q.o)
+    `);
+    return found.filter((r) => docs.get(r.document_id)?.headings.has(r.heading))
+      .map((r) => ({ ...r, source: docs.get(r.document_id)!.item }));
+  }))).flat();
+  return rows.sort((a, b) => Number(b.rank) - Number(a.rank)).slice(0, MAX_APPENDICES).map((r) => ({
+    doc_title: r.source.doc_title, doc_url: r.source.doc_url, doc_type: r.source.doc_type, heading: r.heading,
+    content: r.content, document_id: r.document_id, shard: r.source.shard, law_base: r.source.law_base,
+    effective_from: r.source.effective_from,
+  }));
+}
+
 export function capLongItems(items: { content: string }[]): void {
   for (const it of items) {
     if (it.content && it.content.length > MAX_ITEM_CHARS) it.content = it.content.slice(0, MAX_ITEM_CHARS) + " … [text zkrácen]";
@@ -90,8 +140,9 @@ export function capLongItems(items: { content: string }[]): void {
 
 // --- Citace ---
 // Model obcas pise skupinu "[1, 3]" nebo "[W1; W2]". Kontrola platnosti i priznak
-// cited ctou jen "[1]", proto skupinu predem rozdelime na "[1][3]".
+// cited ctou jen "[1]", proto skupinu predem rozdelime na "[1][3]". Jen 1-2 cislice,
+// aby se nerozdelil a pak neodstranil text jako "[2020, 2021]".
 export function splitGroupedCitations(answer: string): string {
-  return answer.replace(/\[\s*W?\d+(?:\s*(?:,|;|\ba\b)\s*W?\d+)+\s*\]/g, (group) =>
+  return answer.replace(/\[\s*W?\d{1,2}(?:\s*(?:,|;|\ba\b)\s*W?\d{1,2})+\s*\]/g, (group) =>
     (group.match(/W?\d+/g) ?? []).map((n) => `[${n}]`).join(""));
 }
