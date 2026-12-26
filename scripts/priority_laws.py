@@ -49,5 +49,12 @@ PRIORITY_PREDPISY = {
     (499, 2004),  # zakon o archivnictvi a spisove sluzbe
 }
 
+# Predpisy, u kterych se importuji i PRILOHY (nadpis useku "Příloha č. N").
+# Jen vybrane - prilohy nekterych predpisu maji desitky MB a do reshardu se nevejdou.
+APPENDIX_PREDPISY = {
+    (235, 2004),  # DPH - seznamy zbozi a sluzeb se snizenou sazbou
+    (283, 2021),  # stavebni zakon - drobne, jednoduche a vyhrazene stavby
+}
+
 PRIORITY_EMBED_PRIORITY = 1000
 SUPER_EMBED_PRIORITY = 5000
