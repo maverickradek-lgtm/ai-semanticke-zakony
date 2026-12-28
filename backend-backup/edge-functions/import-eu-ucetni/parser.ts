@@ -87,11 +87,13 @@ export function parseGdpr(html: string): Chunk[] {
   return toChunks(sections, (s) => `GDPR, ${(s as Section & { where: string }).where}\n${s.heading}`);
 }
 
-// --- IAS 7 z konsolidovaneho narizeni 2023/1803 ---
-export function parseIas(html: string, number: number, label: string): Chunk[] {
+// --- Standardy IAS a IFRS z konsolidovaneho narizeni 2023/1803 ---
+export function parseIas(html: string, id: string, label: string): Chunk[] {
   const titles = Array.from(html.matchAll(/<p class="title-gr-seq-level-1"[^>]*>([\s\S]*?)<\/p>/g))
     .map((m) => ({ at: m.index!, text: htmlLines(m[1]).join(" ") }));
-  const from = titles.findIndex((t) => t.text === `MEZINÁRODNÍ ÚČETNÍ STANDARD ${number}`);
+  const [kind, number] = id.split(" ");
+  const name = `${kind === "IAS" ? "MEZINÁRODNÍ ÚČETNÍ STANDARD" : "MEZINÁRODNÍ STANDARD ÚČETNÍHO VÝKAZNICTVÍ"} ${number}`;
+  const from = titles.findIndex((t) => t.text === name);
   if (from < 0) return [];
   const to = titles.slice(from + 1).find((t) => /^(MEZINÁRODNÍ|IFRIC|INTERPRETACE|SIC)/.test(t.text));
   const body = html.slice(titles[from].at, to?.at ?? html.length);
@@ -234,4 +236,102 @@ export function parseCus(lines: string[], number: number, title: string): Chunk[
   // skutecna pravidla (u dotazu na opravne polozky obce pak model prehledl § 65 vyhlasky).
   return toChunks(sections.filter((s) => !/^1\. Cíl/.test(s.heading) && s.lines.some((l) => !l.startsWith("("))),
     (s) => `Český účetní standard č. ${number} – ${title} (${CUS_SCOPE})\n${s.heading}`);
+}
+
+// --- Ceske ucetni standardy pro podnikatele 001-023 (PDF Ministerstva financi) ---
+// Uplne zneni vydalo MF naposledy k 1. 1. 2018; zmeny od 1. 1. 2024 jsou jen ve Financnim
+// zpravodaji 17/2023. Kazda nahrada musi najit prave jedno misto, jinak import skonci chybou.
+export const FZ_2023: { std: number; point: string; from: string | null; to: string }[] = [
+  { std: 1, point: "2.2.1.", from: "českou", to: "měnu účetnictví" },
+  { std: 2, point: "2.1.4.", from: null, to: "Po otevření účetních knih se podle § 4 odst. 15 a § 7 odst. 4 zákona a § 15a vyhlášky zaúčtují případné rozdíly jako účetní případ prvního měsíce nového účetního období souvztažným zápisem na příslušném účtu účtové skupiny 42 - Fondy ze zisku na převedené výsledky hospodaření vykazovaném v položce „A.IV.2. Jiný výsledek hospodaření minulých let (+/-)“. Při změně měny účetnictví po otevření účetních knih se podle § 61e odst. 5 vyhlášky zaúčtují kurzové rozdíly zaúčtované podle § 60 odst. 3 věty druhé vyhlášky souvztažným zápisem pro příslušné účty cenných papírů nebo podílů." },
+  { std: 6, point: "2.1.", from: "§ 24 odst. 6 až 9", to: "§ 24a až § 24d" },
+  { std: 6, point: "2.3.", from: "zahraničních", to: "cizích" },
+  { std: 6, point: "2.3.", from: "Kč", to: "měnu účetnictví" },
+  { std: 13, point: "4.2.", from: "koruny", to: "jednotky měny účetnictví" },
+  { std: 16, point: "3.1.", from: "českých korunách", to: "měně účetnictví" },
+  { std: 23, point: "2.2.", from: null, to: "Volba metody, koncepce a modelu přehledu o peněžních tocích, obsahová náplň peněžních prostředků a peněžních ekvivalentů a dalších ukazatelů je při respektování ustanovení § 40, 41, 42, 43 a 61e vyhlášky v pravomoci účetní jednotky." },
+];
+const CUS500_SCOPE = "pro podnikatele účtující podle vyhlášky č. 500/2002 Sb., znění pro účetní období začínající od 1. 1. 2024";
+const POINT = /^(\d{1,2}(?:\.\s?\d{1,2})*\.?) ?(?=\S)/;
+const START = /^(?:\d{1,2}\.(?:\s?\d{1,2}\.?)*(?= ?[\p{L}„]|$)|[a-z]{1,2}\)|[ivx]+\.|[–\-*\uf0a7])/u;
+
+// Radky PDF spoji do odstavcu; radek zacinajici cislem, pismenem ci odrazkou je novy odstavec.
+export function pdfParagraphs(lines: string[]): string[] {
+  const out: string[] = [];
+  let prev = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = squeeze(lines[i].replace(/\uf0a7/g, "–"));
+    if (!line || lines[i].startsWith("\f") || (/^\d{1,3}$/.test(line) && (i === 0 || lines[i - 1].startsWith("\f") || !lines[i - 1].trim()))) continue;
+    const fresh = (START.test(line) && !/ (?:bod[uě]|bodech|bodů)$/.test(prev)) || (prev.length < 70 && /^\p{Lu}/u.test(line));
+    if (fresh || out.length === 0) out.push(line); else out[out.length - 1] += ` ${line}`;
+    prev = line;
+  }
+  return out;
+}
+
+const key = (label: string) => label.split(".").map((x) => x.trim()).filter(Boolean).join(".");
+export type Standard = { number: number; title: string; paragraphs: string[]; chunks: Chunk[] };
+export function parseCusPodnikatele(lines: string[]): Standard[] {
+  const at = lines.flatMap((l, i) => /^\s*Český účetní standard pro podnikatele č\. ?0\d\d\s*$/.test(l) ? [i] : []);
+  const done = new Set<number>();
+  const out: Standard[] = [];
+  at.forEach((from, k) => {
+    const number = Number(lines[from].match(/0(\d\d)/)![1]);
+    const block = lines.slice(from + 1, at[k + 1] ?? lines.length);
+    const goal = block.findIndex((l) => /^\s*1\. Cíl/.test(l));
+    if (goal < 0) return; // zruseny standard
+    const title = squeeze(block.slice(0, goal).filter((l) => !/^\f|^\s*\d+\s*$/.test(l)).join(" "));
+    const all = pdfParagraphs(block.slice(goal));
+    // Oddil "Cil" je jen vycet polozek; opakuje se v nem i cislovani 2., 3., proto zacatek podle nazvu.
+    const start = all.findIndex((p) => /^2\. (?:Obsahové vymezení|Postup|Vymezení pojmů|Vyrovnání)/.test(p));
+    if (start < 0) throw new Error(`CUS ${number}: nenalezen oddil 2`);
+    const paragraphs = all.slice(start);
+
+    FZ_2023.forEach((c, i) => {
+      if (c.std !== number) return;
+      const first = paragraphs.findIndex((p) => p.replace(/^(\d+\.) (?=\d)/, "$1").startsWith(`${c.point} `));
+      if (first < 0) throw new Error(`CUS ${number}: nenalezen bod ${c.point}`);
+      let last = first + 1;
+      while (last < paragraphs.length && !/^\d+\.\s?\d/.test(paragraphs[last]) && !/^\d+\. \p{Lu}/u.test(paragraphs[last])) last++;
+      if (c.from === null) paragraphs.splice(first, last - first, `${c.point} ${c.to}`);
+      else {
+        const hits = paragraphs.slice(first, last).flatMap((p, j) => p.split(c.from!).length === 2 ? [first + j] : p.includes(c.from!) ? [-1, -1] : []);
+        if (hits.length !== 1) throw new Error(`CUS ${number} bod ${c.point}: zmena nalezena ${hits.length}x`);
+        paragraphs[hits[0]] = paragraphs[hits[0]].replace(c.from, c.to);
+      }
+      done.add(i);
+    });
+
+    const sections: (Section & { path: string[] })[] = [];
+    let path: { depth: number; text: string }[] = [];
+    let expected = 2;
+    for (const p of paragraphs) {
+      if (/^[\d.\s]+zrušen$/.test(p)) { if (/^\d+\. /.test(p)) expected++; continue; }
+      const label = p.match(POINT)?.[1];
+      const depth = label ? label.split(".").filter(Boolean).length : 0;
+      const chapter = depth === 1 && parseInt(label!) === expected;
+      const name = /^[\d.\s]+\p{Lu}[^|]{2,150}$/u.test(p) && !/[.;:,]$/.test(p) &&
+        !/ (?:se|je|jsou|lze|zejména|při|za|účtuje|zaúčtují|rozumí|musí|obsahují|sledují|například i?|bylo|které|vykazovaném)(?:[ ,]|$)/.test(p.replace(/ při | za /g, (m, o) => o + m.length >= p.length ? m : " _ "));
+      if (depth > 0 && name && (depth > 1 ? parseInt(label!) === expected - 1 : chapter)) {
+        if (chapter) expected++;
+        path = [...path.filter((x) => x.depth < depth), { depth, text: p }];
+        sections.push({ heading: p, lines: [], path: path.slice(0, -1).map((x) => x.text) });
+        continue;
+      }
+      // Bod mimo aktualni podkapitolu (za "3.1.4. Likvidace" nasleduje "3.2. ...") patri k nadrazenemu nadpisu.
+      if (depth > 1) {
+        const inside = path.filter((x) => `${key(label!)}.`.startsWith(`${key(x.text.match(POINT)![1])}.`));
+        if (inside.length > 0 && inside.length < path.length) {
+          path = inside;
+          sections.push({ heading: path[path.length - 1].text, lines: [], path: path.slice(0, -1).map((x) => x.text) });
+        }
+      }
+      if (sections.length === 0) throw new Error(`CUS ${number}: text pred prvnim oddilem`);
+      sections[sections.length - 1].lines.push(p);
+    }
+    out.push({ number, title, paragraphs, chunks: toChunks(sections.filter((s) => s.lines.length > 0), (s) =>
+      [`Český účetní standard pro podnikatele č. ${String(number).padStart(3, "0")} – ${title} (${CUS500_SCOPE})`, ...(s as Section & { path: string[] }).path, s.heading].join("\n")) });
+  });
+  if (done.size !== FZ_2023.length) throw new Error(`Financni zpravodaj 17/2023: pouzito ${done.size} z ${FZ_2023.length} zmen`);
+  return out;
 }
