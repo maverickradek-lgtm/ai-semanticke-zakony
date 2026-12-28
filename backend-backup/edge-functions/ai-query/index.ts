@@ -2,6 +2,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import postgresLib from "npm:postgres";
 import { applyEffectClauses, czDate, dedupeMatches, extractAsOfDate, lawBase, resolveVersions, versionStart, type RunSql } from "./versions.ts";
 import { appendLexical, capLongItems, lexicalSearch, linkedAppendices, matchChunksSql, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
+import { downweightSpecialized, isPublicAccountingQuery, isSpecializedDomainQuery, SPECIALIZED_DOC_TYPES } from "./domains.ts";
 import { failureText, geminiFailure, linkedProvisions, pickTop } from "./context.ts";
 import { fetchWithTimeout, geminiHeaders, hydrateContent, queryJudikatChunks, queryNsChunks, tavilyHeaders } from "./remote.ts";
 
@@ -33,52 +34,6 @@ const MAX_HISTORY_TURNS = 4;
 export type CtxItem = { doc_title: string; doc_url: string | null; doc_type: string; heading: string | null; content: string; id?: string; similarity?: number; document_id?: string; shard?: string; regime?: string; law_base?: string | null; effective_from?: string | null; lexical?: boolean };
 export type NsMatch = CtxItem & { similarity: number };
 type HistoryTurn = { question: string; answer: string };
-
-// F-relevance (2026-09-25): specializovane zdroje (UOHS, IFRS, metodiky uradu...)
-// casto ziskaji vysoke skore podobnosti i na obecne dotazy, kde vubec nejsou
-// relevantni (obecne pravni terminy se prekryvaji). Kdyz dotaz jejich domenu
-// vubec nezminuje, jejich skore pred razenim snizime, aby v top-N neprebily
-// obecne pravo (NOZ, judikatura...).
-const SPECIALIZED_DOC_TYPES = new Set([
-  "rozhodnuti_uohs", "soudni_prezkum_uohs", "metodika", "cus_podnikatele",
-  "predpis_eu", "metodika_fs", "metodika_celni", "metodika_mv",
-  "metodika_eru", "metodika_mmr", "metodika_uoou", "metodika_ifrs",
-]);
-
-const SPECIALIZED_DOMAIN_HINTS: Record<string, RegExp> = {
-  // \b v JS nezna pismena s diakritikou, "\bÚOHS\b" proto nikdy nesedelo.
-  rozhodnuti_uohs: /(?<!\p{L})ÚOHS(?!\p{L})|hospod[aá]řsk[ée] sout[eě][žz]|ve[rř]ejn[ée] zak[aá]zky|kart[ea]l/iu,
-  soudni_prezkum_uohs: /(?<!\p{L})ÚOHS(?!\p{L})|hospod[aá]řsk[ée] sout[eě][žz]|ve[rř]ejn[ée] zak[aá]zky/iu,
-  metodika_ifrs: /\bIFRS\b|\bIAS\b|mezin[aá]rodn[ií] ú[cč]etn[ií]/i,
-  cus_podnikatele: /(?<!\p{L})[cč][uú]\.?s(?!\p{L})|[cč]esk\p{L}* ú[cč]etn\p{L}* standard/iu,
-  predpis_eu: /\bEU\b|evropsk[aá] unie|na[rř][ií]zen[ií] \(EU\)|sm[eě]rnice/i,
-  metodika_fs: /finan[cč]n[ií] spr[aá]v|da[nň]ov|\bDPH\b/i,
-  metodika_celni: /celn[ií]|\bcla\b/i,
-  metodika_mv: /minist?erstv[ao] vnitra|ve[rř]ejn[aá] spr[aá]va/i,
-  metodika_eru: /energetick[yý] regula[cč]n[ií]|(?<!\p{L})ERÚ(?!\p{L})|energetik/iu,
-  metodika_mmr: /stavebn[ií] z[aá]kon|[uú]zemn[ií] pl[aá]n|minist?erstv[ao] pro m[ií]stn[ií] rozvoj/i,
-  metodika_uoou: /osobn\p{L}* [uú]daj|(?<!\p{L})GDPR(?!\p{L})|(?<!\p{L})ÚOOÚ(?!\p{L})/iu,
-  metodika: /metodik/i,
-};
-
-function isSpecializedDomainQuery(q: string): boolean {
-  return Object.values(SPECIALIZED_DOMAIN_HINTS).some((re) => re.test(q));
-}
-
-function matchesOwnDomain(docType: string, q: string): boolean {
-  const re = SPECIALIZED_DOMAIN_HINTS[docType];
-  return re ? re.test(q) : false;
-}
-
-function downweightSpecialized<T extends { doc_type?: string; similarity?: number }>(arr: T[], query: string, factor: number): T[] {
-  return arr.map((m) => {
-    const dt = (m as any).doc_type;
-    if (dt && SPECIALIZED_DOC_TYPES.has(dt) && !matchesOwnDomain(dt, query)) {
-      return { ...m, similarity: (m.similarity ?? 0) * factor };
-    }
-    return m;
-  });
-}
 
 function sanitizeHistory(raw: unknown): HistoryTurn[] {
   if (!Array.isArray(raw)) return [];
@@ -153,10 +108,13 @@ async function queryMetodikyChunks(
   }
 }
 
-async function queryCusPodnikateleChunks(
+// ČÚS pro podnikatele (001-023) a pro vybrane ucetni jednotky (701-710) lezi pod stejnym
+// zdrojem; hledaji se zvlast, aby si navzajem nebraly mista.
+async function queryCusChunks(
   adminClient: ReturnType<typeof createClient>,
   embedding: number[],
-  matchCount: number
+  matchCount: number,
+  selectedUnits: boolean
 ): Promise<NsMatch[]> {
   try {
     const sql = await getNeonMfSql(adminClient);
@@ -170,6 +128,7 @@ async function queryCusPodnikateleChunks(
       join documents d on d.id = c.document_id
       where c.embedding is not null
         and d.source = 'cus_podnikatele'
+        and (d.external_id like 'cus-vybrane-%') = ${selectedUnits}
         and (d.is_current is null or d.is_current = true)
       order by c.embedding <=> ${vecStr}::vector
       limit ${matchCount}
@@ -1096,7 +1055,7 @@ Deno.serve(async (req: Request) => {
           const includePredpisyEu = !docTypes || docTypes.includes("predpis_eu");
           const includeIfrs = !docTypes || docTypes.includes("ifrs");
           const includeZakony = !docTypes || docTypes.includes("zakon");
-          const [mainResult, nsMatches, uohsMatches, soudniPrezkumMatches, judikatMatches, metodikyMatches, cusMatches, predpisyEuMatches, fsMetodikyMatches, celniMetodikyMatches, mvVestnikMatches, eruMetodikyMatches, mmrMetodikyMatches, uoouMetodikyMatches, ifrsMatches, zakonyNeon] = await Promise.all([
+          const [mainResult, nsMatches, uohsMatches, soudniPrezkumMatches, judikatMatches, metodikyMatches, cusMatches, cusSelectedMatches, predpisyEuMatches, fsMetodikyMatches, celniMetodikyMatches, mvVestnikMatches, eruMetodikyMatches, mmrMetodikyMatches, uoouMetodikyMatches, ifrsMatches, zakonyNeon] = await Promise.all([
             userClient.rpc("match_chunks", {
               query_embedding: embedding,
               match_count: 8,
@@ -1108,7 +1067,8 @@ Deno.serve(async (req: Request) => {
             includeSoudniPrezkum ? queryUohsSoudniPrezkumChunks(adminClient, embedding, 5) : Promise.resolve([]),
             includeNs ? queryJudikatChunks(embedding, 5) : Promise.resolve([]),
             includeMetodiky ? queryMetodikyChunks(adminClient, embedding, 5) : Promise.resolve([]),
-            includeCus ? queryCusPodnikateleChunks(adminClient, embedding, 5) : Promise.resolve([]),
+            includeCus ? queryCusChunks(adminClient, embedding, 5, false) : Promise.resolve([]),
+            includeCus ? queryCusChunks(adminClient, embedding, 5, true) : Promise.resolve([]),
             includePredpisyEu ? queryPredpisyEuChunks(adminClient, embedding, 5) : Promise.resolve([]),
             includeMetodiky ? queryFsMetodikyChunks(adminClient, embedding, 5) : Promise.resolve([]),
             includeMetodiky ? queryCelniMetodikyChunks(adminClient, embedding, 5) : Promise.resolve([]),
@@ -1141,6 +1101,7 @@ Deno.serve(async (req: Request) => {
               downweightSpecialized(soudniPrezkumMatches, query, 0.55),
               downweightSpecialized(metodikyMatches, query, 0.55),
               downweightSpecialized(cusMatches, query, 0.55),
+              isPublicAccountingQuery(query) ? cusSelectedMatches : downweightSpecialized(cusSelectedMatches, query, 0.55),
               downweightSpecialized(predpisyEuMatches, query, 0.55),
               downweightSpecialized(fsMetodikyMatches, query, 0.55),
               downweightSpecialized(celniMetodikyMatches, query, 0.55),
