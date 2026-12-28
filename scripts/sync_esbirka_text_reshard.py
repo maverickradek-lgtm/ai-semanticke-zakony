@@ -25,6 +25,7 @@ import psycopg2
 import psycopg2.extras
 
 import sync_esbirka_text as fetcher
+from priority_laws import APPENDIX_PREDPISY
 from reshard_and_clean_zakony import (
     TARGET_SHARDS,
     PRIORITY_PREDPISY,
@@ -292,9 +293,10 @@ def main():
         return
 
     version_iris = list(version_iri_by_citace.values())
+    appendix_versions = {v for c, v in version_iri_by_citace.items() if parse_predpis(c) in APPENDIX_PREDPISY}
     log("-> jeden prochod 003 pro " + str(len(version_iris)) + " verzi soucasne")
     section_nodes_by_version, all_fragments_by_version = fetcher._with_retry(
-        lambda: fetcher.scan_version_fragments(version_iris), label="Skenovani fragmentu verzi (003)"
+        lambda: fetcher.scan_version_fragments(version_iris, appendix_versions), label="Skenovani fragmentu verzi (003)"
     )
 
     for v in section_nodes_by_version:
@@ -353,23 +355,25 @@ def main():
             by_section = by_section_by_version[version_iri]
 
             chunk_rows = []
-            for idx, node in enumerate(section_nodes):
+            for node in section_nodes:
                 frag_ids = by_section.get(node["iri"], [])
                 parts = [texts_by_id[fid] for fid in frag_ids if fid in texts_by_id]
                 content = clean_html(" ".join(parts).strip())
                 if not content:
                     continue
-                chunk_rows.append(
-                    (
-                        str(uuid.uuid4()),
-                        document_id,
-                        idx,
-                        node["citace"],
-                        content,
-                        reuse_map.get((node["citace"], content)),
-                        cz_search_text(content),
+                is_appendix = node["citace"].startswith("Příloha")
+                for part in fetcher.split_appendix(content) if is_appendix else [content]:
+                    chunk_rows.append(
+                        (
+                            str(uuid.uuid4()),
+                            document_id,
+                            len(chunk_rows),
+                            node["citace"],
+                            part,
+                            reuse_map.get((node["citace"], part)),
+                            cz_search_text(part),
+                        )
                     )
-                )
 
             if chunk_rows:
                 with conn.cursor() as cur:

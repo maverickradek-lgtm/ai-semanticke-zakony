@@ -259,8 +259,31 @@ def effective_version_iri(act, best):
     return vi
 
 
-def scan_version_fragments(version_iris):
-    """JEDEN prochod souborem 003 pro VSECHNY pozadovane verze najednou."""
+def appendix_heading(iri):
+    """'.../prilohy/priloha_2a' -> 'Příloha č. 2a'; None, kdyz nejde o korenovy uzel prilohy."""
+    m = re.search(r"/prilohy/priloha(?:_([0-9a-z]+))?$", iri)
+    if not m:
+        return None
+    return "Příloha č. " + m.group(1) if m.group(1) else "Příloha"
+
+
+def split_appendix(content, part_chars=6000):
+    """Nejvys 3 useky - vic se stejnym nadpisem ai-query nesparuje (viz versions.ts)."""
+    size = max(part_chars, -(-len(content) // 3) + 200)
+    parts, rest = [], content
+    while len(rest) > size:
+        cut = rest.rfind(" ", 0, size + 1)
+        at = cut if cut > size - 200 else size
+        parts.append(rest[:at].strip())
+        rest = rest[at:].strip()
+    if rest:
+        parts.append(rest)
+    return parts
+
+
+def scan_version_fragments(version_iris, appendix_versions=()):
+    """JEDEN prochod souborem 003 pro VSECHNY pozadovane verze najednou.
+    U verzi v appendix_versions se jako samostatne uzly pridaji i prilohy."""
     stream = fetch_gunzip_stream("003PravniAktZneniFragment.json.gz")
     sorted_versions = sorted(version_iris)  # Serazene verze pro binarni vyhledavani
 
@@ -293,6 +316,13 @@ def scan_version_fragments(version_iris):
                 "fragment_id": frag_ref,
                 "hierarchie_hex": hierarchie_hex,
             })
+        if v in appendix_versions and appendix_heading(iri):
+            section_nodes[v].append({
+                "iri": iri,
+                "citace": appendix_heading(iri),
+                "hierarchie_hex": hierarchie_hex,
+            })
+            continue
         cit = item.get("zn\u011bn\u00ed-fragment-citace")
         if cit and re.fullmatch(
             # Radek 2026-09-22: puvodne jen "§ N" (paragrafy konsolidovanych
