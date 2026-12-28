@@ -1,0 +1,181 @@
+import { createClient } from "jsr:@supabase/supabase-js@2";
+import postgresLib from "npm:postgres";
+import { type Chunk, docxLines, parseCus, parseGdpr, parseIas, unzip } from "./parser.ts";
+
+// Import GDPR, IAS 7 a ceskych ucetnich standardu 701-710 z oficialnich zdroju.
+// Jen pro spravce. { what } = nanecisto, { what, write: true } = zapis textu,
+// { what, embed: true } = doplneni chybejicich embeddingu (po davkach).
+// Opakovane spusteni je bezpecne: beze zmeny zdroje se nic neprepise.
+const EUR_LEX = "https://eur-lex.europa.eu/legal-content/CS/TXT";
+// Web EUR-Lex automaticke stahovani odmita; Cellar je oficialni rozhrani Uradu pro publikace EU pro stroje.
+const CELLAR = "https://publications.europa.eu/resource/celex";
+const MF_PAGE = "https://mf.gov.cz/cs/dane-a-ucetnictvi/ucetnictvi/ucetni-reforma-verejnych-financi-ucetnic/pravni-predpisy/ceske-ucetni-standardy-pro-ucetnictvi-st/2016/ceske-ucetni-standardy-c-701-az-c-710-pr-23618";
+const MF_ZIP = "https://mf.gov.cz/assets/attachments/Ucetnictvi_Prehled_2016-01-07_UZ-CUS-c-701-az-c-710-bez-vyznaceni-zmen-pro-rok-2016.zip";
+const CUS_TITLES: Record<number, string> = {
+  701: "Účty a zásady účtování na účtech",
+  702: "Otevírání a uzavírání účetních knih",
+  703: "Transfery",
+  704: "Fondy účetní jednotky",
+  705: "Rezervy",
+  706: "Opravné položky a vyřazení pohledávek",
+  707: "Zásoby",
+  708: "Odpisování dlouhodobého majetku",
+  709: "Vlastní zdroje",
+  710: "Dlouhodobý nehmotný majetek a dlouhodobý hmotný majetek",
+};
+const EMBED_BATCH = 40;
+
+type Doc = { source: string; series: string; external_id: string; title: string; url: string; pdf_url: string | null; published: string | null; chunks: Chunk[] };
+type Target = { rpc: string; ids: (id: string) => boolean; source: string; load: () => Promise<Doc[]> };
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+async function download(url: string, headers: Record<string, string> = {}): Promise<Response> {
+  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; ParagrAlfBot/1.0)", ...headers } });
+  if (res.status !== 200) throw new Error(`${new URL(url).hostname}: HTTP ${res.status}`);
+  return res;
+}
+
+const euText = async (celex: string) =>
+  await (await download(`${CELLAR}/${celex}`, { "Accept": "application/xhtml+xml", "Accept-Language": "ces" })).text();
+
+const TARGETS: Record<string, Target> = {
+  gdpr: {
+    rpc: "get_neon_mf_db_url", source: "predpis_eu", ids: (id) => id === "32016R0679",
+    load: async () => [{
+      source: "predpis_eu", series: "Předpisy EU", external_id: "32016R0679",
+      title: "Nařízení Evropského parlamentu a Rady (EU) 2016/679 o ochraně fyzických osob v souvislosti se zpracováním osobních údajů (obecné nařízení o ochraně osobních údajů, GDPR)",
+      url: `${EUR_LEX}/?uri=CELEX:32016R0679`, pdf_url: null, published: "2016-04-27",
+      chunks: parseGdpr(await euText("02016R0679-20160504")),
+    }],
+  },
+  // IFRS 18 meni IAS 7 vecne (uroky, dividendy) az pro obdobi od 1. 1. 2027, proto dve zneni.
+  ias7: {
+    rpc: "get_neon_ifrs_db_url", source: "eur-lex", ids: (id) => id.startsWith("IAS 7"),
+    load: async () => {
+      const make = async (celex: string, id: string, title: string, label: string): Promise<Doc> => ({
+        source: "eur-lex", series: "IAS", external_id: id, title, url: `${EUR_LEX}/HTML/?uri=CELEX:${celex}`, pdf_url: null, published: null,
+        chunks: parseIas(await euText(celex), 7, label),
+      });
+      return [
+        await make("02023R1803-20250730", "IAS 7", "Výkaz peněžních toků (IAS 7) – znění pro účetní období začínající do 31. 12. 2026",
+          "IAS 7 Výkaz peněžních toků (znění pro účetní období začínající do 31. 12. 2026)"),
+        await make("02023R1803-20260308", "IAS 7 (2027)", "Výkaz peněžních toků (IAS 7) – znění po změnách IFRS 18 pro účetní období začínající od 1. 1. 2027",
+          "IAS 7 Výkaz peněžních toků (znění po změnách IFRS 18, pro účetní období začínající od 1. 1. 2027)"),
+      ];
+    },
+  },
+  cus: {
+    rpc: "get_neon_mf_db_url", source: "cus_podnikatele", ids: (id) => id.startsWith("cus-vybrane-"),
+    load: async () => {
+      const zip = await unzip(new Uint8Array(await (await download(MF_ZIP)).arrayBuffer()));
+      const docs: Doc[] = [];
+      for (const [name, file] of zip) {
+        const n = Number(name.match(/(7\d\d)[^/]*\.docx$/)?.[1]);
+        if (!CUS_TITLES[n]) continue;
+        docs.push({
+          source: "cus_podnikatele", series: "ČÚS pro vybrané účetní jednotky", external_id: `cus-vybrane-${n}`,
+          title: `Český účetní standard pro některé vybrané účetní jednotky č. ${n} – ${CUS_TITLES[n]}`,
+          url: MF_PAGE, pdf_url: null, published: "2015-12-18", chunks: parseCus(await docxLines(file), n, CUS_TITLES[n]),
+        });
+      }
+      return docs.sort((a, b) => a.external_id.localeCompare(b.external_id));
+    },
+  },
+};
+
+async function embed(text: string, key: string): Promise<number[]> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({ content: { parts: [{ text }] }, taskType: "RETRIEVAL_DOCUMENT", outputDimensionality: 256 }),
+    });
+    if (res.ok) return (await res.json()).embedding.values;
+    if (res.status !== 429 || attempt >= 2) throw new Error(`Gemini HTTP ${res.status}`);
+    await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
+  }
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
+
+  const url = Deno.env.get("SUPABASE_URL")!;
+  const admin = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const user = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
+    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
+  });
+  const { data: auth } = await user.auth.getUser();
+  if (!auth?.user) return json({ error: "unauthorized" }, 401);
+  const { data: profile } = await admin.from("profiles").select("is_admin").eq("id", auth.user.id).single();
+  if (!profile?.is_admin) return json({ error: "forbidden" }, 403);
+
+  const body = await req.json().catch(() => ({}));
+  const target = TARGETS[String(body?.what ?? "")];
+  if (!target) return json({ error: "unknown_target" }, 400);
+
+  try {
+    if (!body.write && !body.embed) return json({ dry_run: true, documents: await target.load() });
+
+    const { data: dbUrl } = await admin.rpc(target.rpc);
+    if (typeof dbUrl !== "string" || !dbUrl) return json({ error: "no_db_url" }, 502);
+    const sql = postgresLib(dbUrl.replace(/([?&])channel_binding=[^&]*&?/, "$1").replace(/[?&]$/, ""), {
+      max: 1, idle_timeout: 10, connect_timeout: 8, prepare: false,
+    });
+    try {
+      if (body.embed) {
+        const { data: key } = await admin.rpc("get_user_gemini_key", { p_user_id: auth.user.id });
+        if (typeof key !== "string" || !key) return json({ error: "no_gemini_key" }, 400);
+        const docs = (await sql`select id, external_id from documents where source = ${target.source}`).filter((d: any) => target.ids(d.external_id));
+        const pending = await sql`
+          select id, content from chunks where document_id = any(${docs.map((d: any) => d.id)}::uuid[]) and embedding is null
+          order by document_id, chunk_index
+        `;
+        let done = 0, error: string | null = null;
+        for (const c of pending.slice(0, EMBED_BATCH)) {
+          try {
+            const vec = await embed(c.content, key);
+            await sql`update chunks set embedding = ${`[${vec.join(",")}]`}::vector where id = ${c.id}`;
+            done++;
+          } catch (e) { error = String(e); break; }
+        }
+        return json({ embedded: done, remaining: pending.length - done, error });
+      }
+
+      const report: unknown[] = [];
+      for (const d of await target.load()) {
+        if (d.chunks.length === 0) { report.push({ external_id: d.external_id, error: "zadny text" }); continue; }
+        await sql.begin(async (tx: any) => {
+          const [old] = await tx`select id from documents where source = ${d.source} and external_id = ${d.external_id}`;
+          if (old) {
+            const have = await tx`select heading, content from chunks where document_id = ${old.id} order by chunk_index`;
+            const same = have.length === d.chunks.length && have.every((h: any, i: number) => h.heading === d.chunks[i].heading && h.content === d.chunks[i].content);
+            if (same) { report.push({ external_id: d.external_id, unchanged: true }); return; }
+            await tx`delete from chunks where document_id = ${old.id}`;
+            await tx`update documents set title = ${d.title}, url = ${d.url}, fetched_at = now() where id = ${old.id}`;
+          }
+          const id = old?.id ?? (await tx`
+            insert into documents (source, series, external_id, title, url, pdf_url, published_date, is_current)
+            values (${d.source}, ${d.series}, ${d.external_id}, ${d.title}, ${d.url}, ${d.pdf_url}, ${d.published}, true) returning id
+          `)[0].id;
+          for (const [i, c] of d.chunks.entries()) {
+            await tx`insert into chunks (document_id, chunk_index, heading, content) values (${id}, ${i}, ${c.heading}, ${c.content})`;
+          }
+          report.push({ external_id: d.external_id, written: d.chunks.length });
+        });
+      }
+      return json({ documents: report });
+    } finally {
+      await sql.end({ timeout: 3 });
+    }
+  } catch (e) {
+    return json({ error: String(e) }, 500);
+  }
+});
