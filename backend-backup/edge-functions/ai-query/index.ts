@@ -2,6 +2,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import postgresLib from "npm:postgres";
 import { applyEffectClauses, czDate, dedupeMatches, extractAsOfDate, lawBase, resolveVersions, versionStart, type RunSql } from "./versions.ts";
 import { appendLexical, capLongItems, lexicalSearch, linkedAppendices, matchChunksSql, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
+import { failureText, geminiFailure, linkedProvisions, pickTop } from "./context.ts";
 import { fetchWithTimeout, geminiHeaders, hydrateContent, queryJudikatChunks, queryNsChunks, tavilyHeaders } from "./remote.ts";
 
 // Neon connection stringy obsahuji channel_binding=require, ktere Deno runtime Supabase
@@ -1037,6 +1038,7 @@ Deno.serve(async (req: Request) => {
     let usedKeywordFallback = false;
     let missingAsOf: string[] = [];
     let embeddingUnavailable = false;
+    const degradedReason: { embedding?: string; generation?: string } = {};
     if (!skipSemantic) {
       let embedRes: Response | null = null;
       try {
@@ -1059,6 +1061,7 @@ Deno.serve(async (req: Request) => {
 
       if (!embedRes || !embedRes.ok) {
         embeddingUnavailable = true;
+        degradedReason.embedding = await geminiFailure("embedding", embedRes);
         const embedErrText = embedRes ? await embedRes.text().catch(() => "") : "";
         // Texty zakonu jsou v Neonu; tabulky chunks/documents v Supabase jsou prazdne.
         let fallbackItems: CtxItem[] = [];
@@ -1147,9 +1150,10 @@ Deno.serve(async (req: Request) => {
               downweightSpecialized(uoouMetodikyMatches, query, 0.55),
               downweightSpecialized(ifrsMatches, query, 0.55),
             ];
-            matches = [...mainMatches, ...nsMatches, ...judikatMatches, ...zakonyNeonMatches, ...specializedWeightedArrays.flat()]
-              .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))
-              .slice(0, 20);
+            matches = pickTop(
+              [...mainMatches, ...nsMatches, ...judikatMatches, ...zakonyNeonMatches, ...specializedWeightedArrays.flat()]
+                .sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0)),
+              20, query, docTypes, asOfDate);
             matches = appendLexical(matches, zakonyNeon.lexical);
 
             if (debugMode) {
@@ -1199,6 +1203,12 @@ Deno.serve(async (req: Request) => {
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       combined.push(item);
+    }
+
+    for (const it of await linkedProvisions(makeRunSql(adminClient), query, combined)) {
+      const key = `${it.doc_title}|${it.heading}`;
+      if (!seenKeys.has(key)) combined.push(it);
+      seenKeys.add(key);
     }
 
     // Regime guard: u dotazu na byt/dum vyradime paragrafy nebytovych prostor/movitych veci/dopravnich prostredku/ubytovani
@@ -1351,9 +1361,10 @@ Deno.serve(async (req: Request) => {
 
     if (!genRes || !genRes.ok) {
       usedGenerationFallback = true;
+      degradedReason.generation = await geminiFailure("generation", genRes);
       if (combined.length > 0) {
         answer =
-          "Nepodařilo se vygenerovat AI odpověď (model neodpověděl nebo vypršel časový limit). Zde jsou nejrelevantnější nalezené úseky z databáze - zkontrolujte je prosím ručně:\n\n" +
+          `Nepodařilo se vygenerovat AI odpověď (${failureText(degradedReason.generation)}). Zde jsou nejrelevantnější nalezené úseky z databáze - zkontrolujte je prosím ručně:\n\n` +
           combined
             .slice(0, 5)
             .map((m, i) => `[${i + 1}] ${m.doc_title}${m.heading ? " – " + m.heading : ""}\n${m.content.slice(0, 500)}${m.content.length > 500 ? "…" : ""}`)
@@ -1398,7 +1409,8 @@ Deno.serve(async (req: Request) => {
     const citedWebIndices = new Set<number>();
     const citeRe = /\[(W?)(\d+)\]/g;
     let citeMatch: RegExpExecArray | null;
-    while ((citeMatch = citeRe.exec(answer)) !== null) {
+    // Nahradni vypis neni odpoved modelu, jeho cisla polozek proto nejsou citace.
+    while (!usedGenerationFallback && (citeMatch = citeRe.exec(answer)) !== null) {
       const n = parseInt(citeMatch[2], 10);
       if (citeMatch[1] === "W") citedWebIndices.add(n); else citedDbIndices.add(n);
     }
@@ -1426,6 +1438,7 @@ Deno.serve(async (req: Request) => {
       trial_remaining: trialRemaining,
       as_of_date: asOfDate,
       degraded: usedKeywordFallback ? "keyword_fallback" : usedGenerationFallback ? "generation_fallback" : embeddingUnavailable ? "embedding_unavailable" : null,
+      degraded_reason: Object.keys(degradedReason).length > 0 ? degradedReason : null,
     });
   } catch (e) {
     return jsonResponse({ error: String(e) }, 500);
