@@ -17,6 +17,22 @@ const MAX_ITEM_CHARS = 20_000;
 // ho nema pridavat, pokud se na nej uzivatel vyslovne nepta.
 const REPEALED_LAWS = ["513/1991 Sb."];
 
+// Hovorova slova, ktera zakon nepouziva (2026-12-31): bez pravniho pojmu se spravny
+// paragraf nenajde (kauce = jistota § 2254 OZ, pes = zvire § 2258 OZ). Pojem se jen
+// prida k hledanemu textu, do dotazu pro model nejde.
+const LEGAL_TERMS: { word: RegExp; only?: RegExp; term: string }[] = [
+  // V trestnim rizeni je kauce "peněžitá záruka", proto jen u najmu.
+  { word: /(?<!\p{L})kauc\p{L}*/iu, only: /n[aá]j[eme]|pronaj|(?<!\p{L})byt/iu, term: "jistota" },
+  { word: /(?<!\p{L})(?:pes|ps(?:a|i|y|ů|em|ovi|ech|ům)|kočk\p{L}*|koček)(?!\p{L})/iu, term: "chovat zvíře" },
+];
+
+export function searchText(query: string): string {
+  const terms = LEGAL_TERMS
+    .filter((t) => t.word.test(query) && (!t.only || t.only.test(query)))
+    .map((t) => t.term);
+  return terms.length > 0 ? `${query} (${terms.join(", ")})` : query;
+}
+
 export function matchChunksSql(sql: any, vecStr: string, matchCount: number): Promise<any[]> {
   return sql.begin("read only", async (tx: any) => {
     await tx`select set_config('hnsw.ef_search', ${HNSW_EF_SEARCH}, true)`;

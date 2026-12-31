@@ -36,13 +36,26 @@ const MAX_LINK_SOURCES = 8;
 const MAX_LINKED = 4;
 
 // Kategorie ucetnich jednotek zakon pouziva bez odkazu na jejich vymezeni.
-const DEFINITIONS = [{
+// always = platne i pro paragraf nalezeny jen podle slov nebo az na dalsim miste.
+const DEFINITIONS: { law: string; used: RegExp; heading: string; always?: boolean }[] = [{
   law: "563/1991 Sb.",
   used: /(?:mikro|mal\p{L}{1,3}|středn\p{L}{1,3}|velk\p{L}{1,3})\s+účetní(?:ch|mi?)?\s+jednot/iu,
   heading: "§ 1b",
+}, {
+  // § 246 mluvi o "lhute pro podani namitek", jeji delka (15 dnu) je v § 242.
+  law: "134/2016 Sb.",
+  used: /lhůt\p{L}* pro podání námitek/iu,
+  heading: "§ 242",
+  always: true,
+}, {
+  // Rozklad: podle § 152 se pouziji ustanoveni o odvolani, lhuta je v § 83.
+  law: "500/2004 Sb.",
+  used: /rozklad\p{L}*[\s\S]*ustanovení o odvolání/iu,
+  heading: "§ 83",
+  always: true,
 }];
 
-const REF_RE = /§\s*(\d+[a-z]?)(?![\p{L}\d])/gu;
+const REF_RE = /§\s*(\d+[a-z]*)(?![\p{L}\d])/gu;
 const FOREIGN_LAW_RE =
   /^[^,;()§]{0,60}?(?:(?<!tohoto\s)zákona(?!\p{L})|zákoníku|zákoně|vyhlášky|nařízení|řádu(?!\p{L})|(?:právního\s+)?předpisu)/iu;
 
@@ -64,14 +77,15 @@ export function referencedHeadings(content: string): string[] {
 }
 
 export async function linkedProvisions(runSql: RunSql, query: string, items: CtxItem[]): Promise<CtxItem[]> {
-  const sources = items
-    .filter((it) => it.shard && it.document_id && it.content && !isExplanatory(it) && !it.lexical)
-    .slice(0, MAX_LINK_SOURCES);
+  const eligible = items.filter((it) => it.shard && it.document_id && it.content && !isExplanatory(it));
+  const top = new Set(eligible.filter((it) => !it.lexical).slice(0, MAX_LINK_SOURCES));
   const present = new Set(items.map((it) => `${it.document_id}|${it.heading}`));
   const byShard = new Map<string, Map<string, { item: CtxItem; headings: Set<string>; defs: Set<string> }>>();
-  for (const it of sources) {
-    const defs = DEFINITIONS.filter((d) => d.law === it.law_base && d.used.test(it.content)).map((d) => d.heading);
-    const headings = [...referencedHeadings(it.content), ...defs].filter((h) => !present.has(`${it.document_id}|${h}`));
+  for (const it of eligible) {
+    const defs = DEFINITIONS
+      .filter((d) => d.law === it.law_base && (d.always || top.has(it)) && d.used.test(it.content))
+      .map((d) => d.heading);
+    const headings = [...(top.has(it) ? referencedHeadings(it.content) : []), ...defs].filter((h) => !present.has(`${it.document_id}|${h}`));
     if (headings.length === 0) continue;
     const docs = byShard.get(it.shard!) ?? new Map();
     const entry = docs.get(it.document_id!) ?? { item: it, headings: new Set<string>(), defs: new Set<string>() };
@@ -115,6 +129,52 @@ export async function linkedProvisions(runSql: RunSql, query: string, items: Ctx
       effective_from: r.source.effective_from,
     }));
 }
+
+// --- Prekonany text (2026-12-31) ---
+// Duvodove zpravy popisuji i upravu, kterou zakon teprve menil, a clanky novel
+// obsahuji zneni platne jen do dalsi novely. Model z nich bral sazby a lhuty, i kdyz
+// platny paragraf v kontextu byl (urok z prodleni, zprava o financnich kontrolach).
+const isAmending = (it: CtxItem) =>
+  !it.doc_type.startsWith("predpis_eu") && /^čl\./i.test(it.heading ?? "") &&
+  (/kter(?:ým|ou)\s+se\s+mění/i.test(it.doc_title) || /se\s+mění\s+takto/i.test(it.content.slice(0, 5000)));
+// Cast textu v databazi ma stale HTML znacky ("<var>Čl. II</var> Přechodné ustanovení").
+const isTransitional = (it: CtxItem) =>
+  /^\s*Čl\.\s*\S+\s+Přechodn/i.test(it.content.slice(0, 500).replace(/<[^>]*>/g, " "));
+
+// Predpis, ktery clanek novely meni: prvni "č. N/RRRR Sb." v textu.
+export function amendedLaw(content: string): string | null {
+  const m = content.match(/č\.\s*(\d+)\/(\d{4})\s*Sb/);
+  return m ? `${m[1]}/${m[2]} Sb.` : null;
+}
+
+export function sourceNote(it: CtxItem): string {
+  if (isExplanatory(it)) return " [DŮVODOVÁ ZPRÁVA – není to platný předpis, může popisovat dřívější úpravu]";
+  if (isAmending(it) && !isTransitional(it)) return " [TEXT NOVELY – může být překonaný pozdější změnou]";
+  return "";
+}
+
+// Poradi v kontextu: predpisy a judikatura, pak novely, nakonec duvodove zpravy.
+// Clanek novely se vynecha, kdyz je v kontextu primo zneni predpisu, ktery meni.
+// Zustane, kdyz jeste neni ucinny, jde o prechodna ustanoveni, nebo se na novely
+// uzivatel pta.
+export function arrangeContext(items: CtxItem[], directCount: number, query: string, targetDate: string): CtxItem[] {
+  const direct = items.slice(0, directCount);
+  const rest = items.slice(directCount);
+  const inForce = new Set(items.filter((it) => !isExplanatory(it) && !isAmending(it) && it.law_base).map((it) => it.law_base!));
+  const wantsAmendments = /novel|přechodn|(?<!\p{L})čl\./iu.test(query);
+  const superseded = (it: CtxItem) => {
+    if (wantsAmendments || !isAmending(it) || isTransitional(it)) return false;
+    if ((it.effective_from ?? "") > targetDate) return false;
+    if (it.law_base && query.replace(/\s/g, "").includes(it.law_base.replace(/\s*Sb\.$/, ""))) return false;
+    const law = amendedLaw(it.content);
+    return !!law && inForce.has(law);
+  };
+  const rank = (it: CtxItem) => isExplanatory(it) ? 2 : isAmending(it) ? 1 : 0;
+  return [...direct, ...rest.filter((it) => !superseded(it)).sort((a, b) => rank(a) - rank(b))];
+}
+
+export const SUPERSEDED_NOTE =
+  "Platné znění předpisu má vždy přednost. Položky označené [DŮVODOVÁ ZPRÁVA …] a [TEXT NOVELY …] mohou popisovat zrušenou úpravu: sazby, částky, lhůty a podmínky z nich neuváděj jako platné, pokud je nepotvrzuje jiná položka se zněním předpisu. Když se liší, řiď se zněním předpisu. Když platný předpis číslo sám neuvádí a jen odkazuje jinam, napiš, kam odkazuje, a číslo z důvodové zprávy nedoplňuj.";
 
 // --- Proc Gemini neodpovedelo ---
 // Jen HTTP stav a kod chyby. Text chyby se NEZAPISUJE, muze obsahovat klic.
