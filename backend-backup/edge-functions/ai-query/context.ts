@@ -162,7 +162,17 @@ export function amendedLaw(content: string): string | null {
 
 const fixedLink = (it: CtxItem) => DEFINITIONS.find((d) => d.note && d.law === it.law_base && d.heading === it.heading);
 
+// Ustanoveni, ktera model opakovane cte spatne, i kdyz je ma v kontextu. "Zalohy ve
+// vysi 40 %" v § 38a vykladal jako uhrn a delil je dvema (2 x 20 000 misto 2 x 40 000 Kc).
+const CLARIFICATIONS: { law: string; heading: string; note: string }[] = [{
+  law: "586/1992 Sb.",
+  heading: "§ 38a",
+  note: "výklad: 40 % podle odst. 3 a 1/4 podle odst. 4 je výše KAŽDÉ jednotlivé zálohy, ne jejich součet; počtem záloh se už nedělí",
+}];
+
 export function sourceNote(it: CtxItem): string {
+  const clar = isExplanatory(it) ? undefined : CLARIFICATIONS.find((c) => c.law === it.law_base && c.heading === it.heading);
+  if (clar) return ` [${clar.note}]`;
   const link = fixedLink(it);
   if (link) return ` [${link.note}]`;
   if (isExplanatory(it)) return " [DŮVODOVÁ ZPRÁVA – není to platný předpis, může popisovat dřívější úpravu]";
