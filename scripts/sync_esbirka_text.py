@@ -332,7 +332,9 @@ def scan_version_fragments(version_iris, appendix_versions=()):
             # pres portal e-sbirka.gov.cz (kodTypuFragmentu="Clanek",
             # zkracenaCitace "Cl. 1"/"Cl. 2"...) - pripojen i rimsky format
             # pro jistotu, kdyby se v bulk datech lisil od portalu.
-            r"§\s*\d+[a-z]?|[Čč]l\.\s*\d+[a-z]?|[Čč]l\.\s*[IVXLCDM]+[a-z]?",
+            # 2026-12-31: pismen za cislem muze byt vic (§ 35ba, § 110zzb) - s [a-z]?
+            # se takove paragrafy tise zahazovaly.
+            r"§\s*\d+[a-z]*|[Čč]l\.\s*\d+[a-z]?|[Čč]l\.\s*[IVXLCDM]+[a-z]?",
             cit.strip(),
         ):
             section_nodes[v].append({

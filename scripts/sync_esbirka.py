@@ -104,7 +104,7 @@ def scan_version_fragments(version_iris):
             # jen skutecne vrcholove paragrafy (napr. '§ 3', '§ 3a'), NE jejich
             # vnitrni odstavce/pismena (napr. '§ 3 odst. 2', '§ 3 odst. 2 písm. a)')
             # - ty vlastni text nenesou, cely text paragrafu uz je v jeho vrcholovem uzlu
-            if cit and re.fullmatch(r"§\s*\d+[a-z]?", cit.strip()):
+            if cit and re.fullmatch(r"§\s*\d+[a-z]*", cit.strip()):
                 section_nodes[v].append({
                     "iri": iri,
                     "citace": cit,
