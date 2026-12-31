@@ -125,7 +125,7 @@ export async function resolveVersions(
       out.push({ ...m, doc_title: v.title, doc_url: v.url, content: parts.join("\n"), document_id: v.id, shard: v.shard, effective_from: v.start });
     } else if (!strict) {
       out.push(m); // zustane oznacene jako budouci zneni
-    } else if (!v && !issuedAfter(m.law_base!, target)) {
+    } else if (!v && !m.lexical && !issuedAfter(m.law_base!, target)) {
       missing.add(`${m.doc_title} (${m.law_base})`);
     }
   }
