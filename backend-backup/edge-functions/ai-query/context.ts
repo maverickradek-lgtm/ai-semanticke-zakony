@@ -37,7 +37,7 @@ const MAX_LINKED = 4;
 
 // Kategorie ucetnich jednotek zakon pouziva bez odkazu na jejich vymezeni.
 // always = platne i pro paragraf nalezeny jen podle slov nebo az na dalsim miste.
-const DEFINITIONS: { law: string; used: RegExp; heading: string; always?: boolean }[] = [{
+const DEFINITIONS: { law: string; used: RegExp; heading: string; always?: boolean; note?: string }[] = [{
   law: "563/1991 Sb.",
   used: /(?:mikro|mal\p{L}{1,3}|středn\p{L}{1,3}|velk\p{L}{1,3})\s+účetní(?:ch|mi?)?\s+jednot/iu,
   heading: "§ 1b",
@@ -47,12 +47,14 @@ const DEFINITIONS: { law: string; used: RegExp; heading: string; always?: boolea
   used: /lhůt\p{L}* pro podání námitek/iu,
   heading: "§ 242",
   always: true,
+  note: "stanoví délku lhůty pro podání námitek, na kterou odkazuje § 246",
 }, {
   // Rozklad: podle § 152 se pouziji ustanoveni o odvolani, lhuta je v § 83.
   law: "500/2004 Sb.",
   used: /rozklad\p{L}*[\s\S]*ustanovení o odvolání/iu,
   heading: "§ 83",
   always: true,
+  note: "odvolací lhůta, podle § 152 odst. 5 platí i pro rozklad",
 }];
 
 const REF_RE = /§\s*(\d+[a-z]*)(?![\p{L}\d])/gu;
@@ -97,8 +99,18 @@ export async function linkedProvisions(runSql: RunSql, query: string, items: Ctx
 
   const rows = (await Promise.all(Array.from(byShard, async ([shard, docs]) => {
     const headings = Array.from(new Set(Array.from(docs.values()).flatMap((d) => Array.from(d.headings))));
+    const defHeadings = Array.from(new Set(Array.from(docs.values()).flatMap((d) => Array.from(d.defs))));
+    // Pevne vazby se ctou zvlast bez razeni: stare shardy nemaji funkci cz_search_text
+    // a dotaz nize v nich proto skonci chybou.
+    const defsFound = defHeadings.length === 0 ? [] : await runSql(shard, (sql) => sql`
+      select c.document_id::text as document_id, c.heading,
+             string_agg(c.content, ' ' order by c.chunk_index) as content, 0 as hits, 0::float as rank
+      from chunks c
+      where c.document_id = any(${Array.from(docs.keys())}::uuid[]) and c.heading = any(${defHeadings}::text[])
+      group by c.document_id, c.heading
+    `);
     // Poradi: kolik ruznych slov dotazu ustanoveni obsahuje, pak ts_rank.
-    const found = await runSql(shard, (sql) => sql`
+    const ranked = await runSql(shard, (sql) => sql`
       with q as materialized (
         select array_agg(lexeme) as words, string_agg(lexeme, ' | ')::tsquery as o
         from unnest(to_tsvector('simple', cz_search_text(${query}::text)))
@@ -111,7 +123,8 @@ export async function linkedProvisions(runSql: RunSql, query: string, items: Ctx
       from q join chunks c on c.document_id = any(${Array.from(docs.keys())}::uuid[]) and c.heading = any(${headings}::text[])
       group by c.document_id, c.heading
     `);
-    return found
+    const isDefRow = (r: any) => !!docs.get(r.document_id)?.defs.has(r.heading);
+    return [...defsFound.filter(isDefRow), ...ranked.filter((r) => !isDefRow(r))]
       .filter((r) => r.content && docs.get(r.document_id)?.headings.has(r.heading))
       .map((r) => {
         const d = docs.get(r.document_id)!;
@@ -147,7 +160,11 @@ export function amendedLaw(content: string): string | null {
   return m ? `${m[1]}/${m[2]} Sb.` : null;
 }
 
+const fixedLink = (it: CtxItem) => DEFINITIONS.find((d) => d.note && d.law === it.law_base && d.heading === it.heading);
+
 export function sourceNote(it: CtxItem): string {
+  const link = fixedLink(it);
+  if (link) return ` [${link.note}]`;
   if (isExplanatory(it)) return " [DŮVODOVÁ ZPRÁVA – není to platný předpis, může popisovat dřívější úpravu]";
   if (isAmending(it) && !isTransitional(it)) return " [TEXT NOVELY – může být překonaný pozdější změnou]";
   return "";
@@ -170,7 +187,17 @@ export function arrangeContext(items: CtxItem[], directCount: number, query: str
     return !!law && inForce.has(law);
   };
   const rank = (it: CtxItem) => isExplanatory(it) ? 2 : isAmending(it) ? 1 : 0;
-  return [...direct, ...rest.filter((it) => !superseded(it)).sort((a, b) => rank(a) - rank(b))];
+  const out = [...direct, ...rest.filter((it) => !superseded(it)).sort((a, b) => rank(a) - rank(b))];
+  // Doplneny paragraf patri hned za ten, ktery na nej odkazuje; na konci ho model prehlizel.
+  for (const it of rest) {
+    const link = fixedLink(it);
+    const from = out.indexOf(it);
+    const source = link ? out.findIndex((s) => s.law_base === link.law && s !== it && link.used.test(s.content)) : -1;
+    if (source < directCount || source > from) continue;
+    out.splice(from, 1);
+    out.splice(source + 1, 0, it);
+  }
+  return out;
 }
 
 export const SUPERSEDED_NOTE =
