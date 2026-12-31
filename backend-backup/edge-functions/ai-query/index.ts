@@ -1,7 +1,7 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import postgresLib from "npm:postgres";
 import { applyEffectClauses, czDate, dedupeMatches, extractAsOfDate, lawBase, resolveVersions, versionStart, type RunSql } from "./versions.ts";
-import { appendLexical, capLongItems, lexicalSearch, linkedAppendices, matchChunksSql, searchText, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
+import { appendLexical, capLongItems, completeAppendices, lexicalSearch, linkedAppendices, matchChunksSql, searchText, splitGroupedCitations, ZAKONY_PER_SHARD } from "./retrieval.ts";
 import { downweightSpecialized, isPublicAccountingQuery, isSpecializedDomainQuery, SPECIALIZED_DOC_TYPES } from "./domains.ts";
 import { arrangeContext, failureText, geminiFailure, linkedProvisions, pickTop, sourceNote, SUPERSEDED_NOTE } from "./context.ts";
 import { fetchWithTimeout, geminiHeaders, hydrateContent, queryJudikatChunks, queryNsChunks, tavilyHeaders } from "./remote.ts";
@@ -1185,6 +1185,7 @@ Deno.serve(async (req: Request) => {
       if (!seenKeys.has(key)) combined.push(it);
       seenKeys.add(key);
     }
+    await completeAppendices(makeRunSql(adminClient), combined);
     for (const it of combined) it.regime = ozRegimeLabel(it);
 
     await hydrateContent(combined, supabaseUrl, serviceKey);

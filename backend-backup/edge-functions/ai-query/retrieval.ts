@@ -148,6 +148,32 @@ export async function linkedAppendices(runSql: RunSql, query: string, items: Ctx
   }));
 }
 
+// --- Cela priloha misto jedne casti (2026-12-31) ---
+// Dlouha priloha je v databazi ve 2-3 usecich se stejnym nadpisem a deduplikace
+// podle nazev+nadpis z nich necha jen jeden. U dotazu na bazen to byla cast s body
+// 29 a dal, pravidlo pro bazen (bod 2) je ale v prvni. K vybrane casti se proto
+// docte cela priloha ze stejneho zneni; kdyz by presahla limit, zustane jen cast.
+export async function completeAppendices(runSql: RunSql, items: CtxItem[]): Promise<void> {
+  const byShard = new Map<string, CtxItem[]>();
+  for (const it of items) {
+    if (!it.shard || !it.document_id || !/^Příloha/.test(it.heading ?? "") || it.doc_type === "duvodova_zprava") continue;
+    byShard.set(it.shard, [...(byShard.get(it.shard) ?? []), it]);
+  }
+  await Promise.all(Array.from(byShard, async ([shard, list]) => {
+    const rows = await runSql(shard, (sql) => sql`
+      select document_id::text as document_id, heading, string_agg(content, ' ' order by chunk_index) as content
+      from chunks
+      where document_id = any(${list.map((it) => it.document_id!)}::uuid[]) and heading = any(${list.map((it) => it.heading!)}::text[])
+      group by document_id, heading
+      having sum(length(content)) <= ${MAX_ITEM_CHARS - 100}
+    `);
+    for (const it of list) {
+      const whole = rows.find((r) => r.document_id === it.document_id && r.heading === it.heading)?.content;
+      if (whole && whole.length > (it.content ?? "").length) it.content = whole;
+    }
+  }));
+}
+
 export function capLongItems(items: { content: string }[]): void {
   for (const it of items) {
     if (it.content && it.content.length > MAX_ITEM_CHARS) it.content = it.content.slice(0, MAX_ITEM_CHARS) + " … [text zkrácen]";
