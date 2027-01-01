@@ -1,5 +1,5 @@
 import type { CtxItem } from "./index.ts";
-import type { RunSql } from "./versions.ts";
+import { czDate, type RunSql } from "./versions.ts";
 
 // --- Skladba kontextu (2026-12-28) ---
 // Duvodove zpravy casto obsadily vic nez polovinu z 20 mist a vytlacily samotny
@@ -55,6 +55,27 @@ const DEFINITIONS: { law: string; used: RegExp; heading: string; always?: boolea
   heading: "§ 83",
   always: true,
   note: "odvolací lhůta, podle § 152 odst. 5 platí i pro rozklad",
+}, {
+  // § 196 rozlisuje lhutu podle "jednoduche stavby", jejich vycet je jen v priloze.
+  law: "283/2021 Sb.",
+  used: /v případě jednoduché stavby/iu,
+  heading: "Příloha č. 2",
+  always: true,
+  note: "výčet jednoduchých staveb pro lhůtu v § 196; uveď podmínky, za kterých stavba jednoduchá je, i lhůtu pro ostatní stavby",
+}, {
+  // Kratsi doba u pouzite veci je v samostatnem paragrafu, § 2165 na nej neodkazuje.
+  law: "89/2012 Sb.",
+  used: /vadu, která se na věci projeví v době dvou let od převzetí/iu,
+  heading: "§ 2168",
+  always: true,
+  note: "výjimka z § 2165 pro použité (ojeté) věci: základní doba je dva roky, kratší platí jen po dohodě stran",
+}, {
+  // Prilohy s vyctem sluzeb a zbozi rikaji jen "snizena sazba", procenta jsou v § 47.
+  law: "235/2004 Sb.",
+  used: /Seznam (?:služeb|zboží) podléhající\p{L}*[^.]{0,40}snížené sazbě daně|snížené sazbě daně podléh/iu,
+  heading: "§ 47",
+  always: true,
+  note: "stanoví výši sazeb daně pro služby a zboží z příloh",
 }];
 
 const REF_RE = /§\s*(\d+[a-z]*)(?![\p{L}\d])/gu;
@@ -179,6 +200,12 @@ export function clarificationNotes(items: CtxItem[]): string {
 }
 
 export function sourceNote(it: CtxItem): string {
+  if (it.absent_since) {
+    return ` [STARŠÍ ZNĚNÍ – ve znění účinném od ${czDate(it.absent_since)} toto ustanovení není; neuváděj ho jako platné]`;
+  }
+  if (it.stale_since) {
+    return ` [STARŠÍ ZNĚNÍ – od ${czDate(it.stale_since)} platí novější znění, text se mohl změnit; v odpovědi na to upozorni]`;
+  }
   const link = fixedLink(it);
   if (link) return ` [${link.note}]`;
   if (isExplanatory(it)) return " [DŮVODOVÁ ZPRÁVA – není to platný předpis, může popisovat dřívější úpravu]";
