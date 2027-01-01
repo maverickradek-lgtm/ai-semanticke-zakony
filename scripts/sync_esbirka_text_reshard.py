@@ -40,6 +40,7 @@ from reshard_and_clean_zakony import (
 )
 
 SOURCE_ID = "5804ffaa-c5c6-4f35-b5c7-48da040ed457"
+OLD_SECTION_LIMIT = 3000
 
 TIME_BUDGET_SECONDS = int(os.environ.get("TIME_BUDGET_SECONDS", "18000"))
 START_TIME = time.time()
@@ -99,6 +100,20 @@ class Shards:
             conn.commit()
         return result
 
+    def get_truncated_ids(self):
+        """Dokumenty orezane drivejsim limitem (presne OLD_SECTION_LIMIT useku)."""
+        result = set()
+        for name in self.conn:
+            conn = self.live(name)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "select document_id from chunks group by document_id having count(*) = %s",
+                    (OLD_SECTION_LIMIT,),
+                )
+                result.update(str(r[0]) for r in cur.fetchall())
+            conn.commit()
+        return result
+
     def close(self):
         for c in self.conn.values():
             try:
@@ -151,7 +166,8 @@ def upsert_law(conn, existing_entry, citace, meta, version_iri, doc_url):
             # jako historicke - jen se zahodi a nahradi ucinnym zneni.
             _old_m = re.search(r"(\d{4}-\d{2}-\d{2})$", old_doc.get("version_iri") or "")
             _old_is_future = bool(_old_m and _old_m.group(1) > time.strftime("%Y-%m-%d"))
-            if old_chunks and old_doc.get("version_iri") and not _old_is_future:
+            # Stejne zneni (opakovany import orezaneho predpisu) se nearchivuje.
+            if old_chunks and old_doc.get("version_iri") and not _old_is_future and old_doc["version_iri"] != version_iri:
                 hist_id = str(uuid.uuid4())
                 version_suffix = old_doc["version_iri"][-40:]
                 archived_external_id = citace + "#hist-" + version_suffix
@@ -171,6 +187,7 @@ def upsert_law(conn, existing_entry, citace, meta, version_iri, doc_url):
                             %(predpis_cislo)s, %(predpis_rok)s
                         )
                         on conflict (source_id, external_id) do nothing
+                        returning id
                         """,
                         {
                             "id": hist_id,
@@ -186,16 +203,30 @@ def upsert_law(conn, existing_entry, citace, meta, version_iri, doc_url):
                             "predpis_rok": predpis_rok,
                         },
                     )
-                    hist_rows = [
-                        (str(uuid.uuid4()), hist_id, idx, heading, content, embedding, tsv)
-                        for idx, (heading, content, embedding, tsv) in enumerate(old_chunks)
-                    ]
-                    psycopg2.extras.execute_values(
-                        cur,
-                        "insert into chunks (id, document_id, chunk_index, heading, content, embedding, search_tsv) values %s",
-                        hist_rows,
-                        template="(%s,%s,%s,%s,%s,%s,%s::tsvector)",
-                    )
+                    # 2027-01-01: kdyz archivni kopie tohoto zneni uz existuje (historicky
+                    # import), insert vyse nic nevlozi. Useky se drive presto vkladaly pod
+                    # neexistujici hist_id, zapis skoncil chybou ciziho klice a predpis se
+                    # neaktualizoval (235/2004 a 38 dalsich). Existujici kopie se nemeni,
+                    # jen se doplni, kdyz nema zadny text.
+                    if cur.fetchone() is None:
+                        cur.execute(
+                            "select d.id, exists (select 1 from chunks c where c.document_id = d.id) "
+                            "from documents d where d.source_id = %s and d.external_id = %s",
+                            (SOURCE_ID, archived_external_id),
+                        )
+                        existing_id, has_text = cur.fetchone()
+                        hist_id = None if has_text else str(existing_id)
+                    if hist_id is not None:
+                        hist_rows = [
+                            (str(uuid.uuid4()), hist_id, idx, heading, content, embedding, tsv)
+                            for idx, (heading, content, embedding, tsv) in enumerate(old_chunks)
+                        ]
+                        psycopg2.extras.execute_values(
+                            cur,
+                            "insert into chunks (id, document_id, chunk_index, heading, content, embedding, search_tsv) values %s",
+                            hist_rows,
+                            template="(%s,%s,%s,%s,%s,%s,%s::tsvector)",
+                        )
 
             with conn.cursor() as cur:
                 cur.execute("delete from chunks where document_id = %s", (document_id,))
@@ -279,11 +310,12 @@ def main():
             log("! " + citace + ": nenalezena aktualni verze, preskakuji")
 
     existing = shards.get_existing_current()
+    truncated = shards.get_truncated_ids()
     unchanged = 0
     for citace in list(version_iri_by_citace.keys()):
         prev = existing.get(citace)
         if prev is None and 1945 <= (parse_predpis(citace)[1] or 0) <= 1950: version_iri_by_citace.pop(citace, None); continue
-        if prev is not None and prev[1] == version_iri_by_citace[citace]:
+        if prev is not None and prev[1] == version_iri_by_citace[citace] and prev[0] not in truncated:
             del version_iri_by_citace[citace]
             unchanged += 1
     log("Beze zmeny od minuleho behu (preskakuji): " + str(unchanged) + ", ke zpracovani: " + str(len(version_iri_by_citace)))
