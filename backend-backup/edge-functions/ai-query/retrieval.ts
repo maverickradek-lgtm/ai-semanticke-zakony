@@ -24,6 +24,8 @@ const LEGAL_TERMS: { word: RegExp; only?: RegExp; term: string }[] = [
   // V trestnim rizeni je kauce "peněžitá záruka", proto jen u najmu.
   { word: /(?<!\p{L})kauc\p{L}*/iu, only: /n[aá]j[eme]|pronaj|(?<!\p{L})byt/iu, term: "jistota" },
   { word: /(?<!\p{L})(?:pes|ps(?:a|i|y|ů|em|ovi|ech|ům)|kočk\p{L}*|koček)(?!\p{L})/iu, term: "chovat zvíře" },
+  // § 25 zakona o ucetnictvi zna jen "bezúplatné nabytí", slovo dar v nem neni (2027-01-01).
+  { word: /(?<!\p{L})(?:dar(?:em|u|y|ů)?|darova\p{L}*)(?!\p{L})/iu, only: /(?<!\p{L})(?:ocen|účet|účt)/iu, term: "bezúplatné nabytí, reprodukční pořizovací cena" },
 ];
 
 export function searchText(query: string): string {

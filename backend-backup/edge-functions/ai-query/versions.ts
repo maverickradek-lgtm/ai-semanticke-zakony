@@ -8,7 +8,7 @@ import type { CtxItem, NsMatch } from "./index.ts";
 // (as_of_date, jinak dnesek). Nic se nezapisuje.
 type LawVersion = {
   shard: string; id: string; base: string; title: string; url: string | null;
-  start: string | null; until: string | null; is_current: boolean;
+  start: string | null; until: string | null; is_current: boolean; has_text: boolean;
 };
 
 const VERSION_DATE_RE = /(\d{4}-\d{2}-\d{2})$/;
@@ -68,27 +68,36 @@ export async function resolveVersions(
   strict: boolean, // true = dotaz k datu: co nelze dolozit zneni k datu, vyradit
 ): Promise<{ matches: NsMatch[]; missing: string[] }> {
   const isLaw = (m: NsMatch) => m.doc_type !== "duvodova_zprava" && !!m.law_base;
-  // Bez as_of_date se bezny dotaz nezdrzuje: dohledavaji se jen budouci zneni.
-  const needs = (m: NsMatch) => isLaw(m) && (strict || (!!m.effective_from && m.effective_from > target));
+  // Bez as_of_date se overuji i zneni, ktera NEJSOU budouci (2027-01-01): stovky predpisu
+  // maji dve kopie s is_current = true, synchronizace aktualizuje jen jednu z nich
+  // a druha zustava ve starem zneni (napr. 235/2004 a 586/1992 v reshardech 01/02 x 05/07).
+  const needs = (m: NsMatch) => isLaw(m) && (strict || !!m.effective_from);
+  const isFuture = (m: NsMatch) => !!m.effective_from && m.effective_from > target;
   const bases = Array.from(new Set(matches.filter(needs).map((m) => m.law_base!)));
   if (bases.length === 0) return { matches, missing: [] };
 
   const versions: LawVersion[] = (await Promise.all(shards.map(async (shard) =>
     (await runSql(shard, (sql) => sql`
       select id::text as id, external_id, title, url, version_iri, valid_from::text as valid_from,
-             valid_until::text as valid_until, is_current
+             valid_until::text as valid_until, is_current,
+             exists (select 1 from chunks c where c.document_id = documents.id) as has_text
       from documents
       where split_part(external_id, '#', 1) = any(${bases}::text[]) and doc_type <> 'duvodova_zprava'
     `)).map((r) => ({
       shard, id: r.id, base: lawBase(r.external_id)!, title: r.title, url: r.url ?? null,
       start: versionStart(r), until: isoOrNull(r.valid_until), is_current: r.is_current === true,
+      has_text: r.has_text === true,
     }))
   ))).flat();
 
-  const chosen = new Map<string, LawVersion | null>(bases.map((b) => [b, pickVersion(versions, b, target)]));
+  // Zneni bez jedineho useku (nedokonceny import) nesmi vytlacit to, ktere text ma.
+  const usable = strict ? versions : versions.filter((v) => v.has_text);
+  const chosen = new Map<string, LawVersion | null>(bases.map((b) => [b, pickVersion(usable, b, target)]));
 
   // Reshard kopie maji STEJNE id jako puvodni dokument ve starem shardu - vzdy porovnavat i shard.
-  const isSame = (v: LawVersion, m: NsMatch) => v.id === m.document_id && v.shard === m.shard;
+  // Bez as_of_date staci stejne (nebo novejsi ucinne) datum zneni, text se pak znovu necte.
+  const isSame = (v: LawVersion, m: NsMatch) =>
+    (v.id === m.document_id && v.shard === m.shard) || (!strict && !isFuture(m) && m.effective_from! >= v.start!);
 
   const wanted = new Map<string, { ids: Set<string>; headings: Set<string> }>();
   for (const m of matches) {
@@ -124,7 +133,9 @@ export async function resolveVersions(
     if (v && parts && parts.length <= 3) {
       out.push({ ...m, doc_title: v.title, doc_url: v.url, content: parts.join("\n"), document_id: v.id, shard: v.shard, effective_from: v.start });
     } else if (!strict) {
-      out.push(m); // zustane oznacene jako budouci zneni
+      // Budouci zneni zustane oznacene svym datem. Stare zneni, ktere v ucinnem nema
+      // paragraf se stejnym oznacenim, se oznaci (zruseno, nebo chybi v databazi).
+      out.push(v && !isFuture(m) && m.heading && !parts ? { ...m, absent_since: v.start! } : m);
     } else if (!v && !m.lexical && !issuedAfter(m.law_base!, target)) {
       missing.add(`${m.doc_title} (${m.law_base})`);
     }
