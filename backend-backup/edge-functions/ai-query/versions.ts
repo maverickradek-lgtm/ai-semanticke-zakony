@@ -96,8 +96,11 @@ export async function resolveVersions(
 
   // Reshard kopie maji STEJNE id jako puvodni dokument ve starem shardu - vzdy porovnavat i shard.
   // Bez as_of_date staci stejne (nebo novejsi ucinne) datum zneni, text se pak znovu necte.
+  // Novejsi datum nastane, kdyz seznam zneni z jednoho shardu nedorazil; ukoncene zneni ale neplati.
+  const ended = new Set(versions.filter((v) => v.until && v.until < target).map((v) => `${v.shard}|${v.id}`));
   const isSame = (v: LawVersion, m: NsMatch) =>
-    (v.id === m.document_id && v.shard === m.shard) || (!strict && !isFuture(m) && m.effective_from! >= v.start!);
+    (v.id === m.document_id && v.shard === m.shard) ||
+    (!strict && !isFuture(m) && m.effective_from! >= v.start! && !ended.has(`${m.shard}|${m.document_id}`));
 
   const wanted = new Map<string, { ids: Set<string>; headings: Set<string> }>();
   for (const m of matches) {
@@ -135,8 +138,10 @@ export async function resolveVersions(
     } else if (!strict) {
       // Budouci zneni zustane oznacene svym datem. Stare zneni, ktere v ucinnem nema
       // paragraf se stejnym oznacenim, se oznaci (zruseno, nebo chybi v databazi).
-      out.push(v && !isFuture(m) && m.heading && !parts ? { ...m, absent_since: v.start! } : m);
-    } else if (!v && !m.lexical && !issuedAfter(m.law_base!, target)) {
+      // Kdyz se text jen neda jednoznacne sparovat (vic nez 3 useky), oznaci se jako starsi.
+      if (!v || isFuture(m) || !m.heading) out.push(m);
+      else out.push(parts ? { ...m, stale_since: v.start! } : { ...m, absent_since: v.start! });
+    } else if ((!v || !v.has_text) && !m.lexical && !issuedAfter(m.law_base!, target)) {
       missing.add(`${m.doc_title} (${m.law_base})`);
     }
   }

@@ -204,6 +204,9 @@ export function sourceNote(it: CtxItem): string {
   if (it.absent_since) {
     return ` [STARŠÍ ZNĚNÍ – ve znění účinném od ${czDate(it.absent_since)} toto ustanovení není; neuváděj ho jako platné]`;
   }
+  if (it.stale_since) {
+    return ` [STARŠÍ ZNĚNÍ – od ${czDate(it.stale_since)} platí novější znění, text se mohl změnit; v odpovědi na to upozorni]`;
+  }
   const link = fixedLink(it);
   if (link) return ` [${link.note}]`;
   if (isExplanatory(it)) return " [DŮVODOVÁ ZPRÁVA – není to platný předpis, může popisovat dřívější úpravu]";

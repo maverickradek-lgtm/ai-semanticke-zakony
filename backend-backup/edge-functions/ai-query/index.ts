@@ -31,7 +31,7 @@ const MAX_HISTORY_TURNS = 4;
 
 
 
-export type CtxItem = { doc_title: string; doc_url: string | null; doc_type: string; heading: string | null; content: string; id?: string; similarity?: number; document_id?: string; shard?: string; regime?: string; law_base?: string | null; effective_from?: string | null; lexical?: boolean; absent_since?: string };
+export type CtxItem = { doc_title: string; doc_url: string | null; doc_type: string; heading: string | null; content: string; id?: string; similarity?: number; document_id?: string; shard?: string; regime?: string; law_base?: string | null; effective_from?: string | null; lexical?: boolean; absent_since?: string; stale_since?: string };
 export type NsMatch = CtxItem & { similarity: number };
 type HistoryTurn = { question: string; answer: string };
 
