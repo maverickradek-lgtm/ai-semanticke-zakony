@@ -112,13 +112,18 @@ export async function resolveVersions(
     wanted.set(v.shard, w);
   }
   const texts = new Map<string, string[]>();
+  // Dokumenty, jejichz text se opravdu podarilo precist (runSql pri chybe vraci []).
+  const loaded = new Set<string>();
   await Promise.all(Array.from(wanted.entries()).map(async ([shard, w]) => {
     const rows = await runSql(shard, (sql) => sql`
-      select document_id::text as document_id, heading, content from chunks
-      where document_id = any(${Array.from(w.ids)}::uuid[]) and heading = any(${Array.from(w.headings)}::text[])
-      order by document_id, chunk_index
+      select d.id::text as document_id, c.heading, c.content
+      from documents d
+      left join chunks c on c.document_id = d.id and c.heading = any(${Array.from(w.headings)}::text[])
+      where d.id = any(${Array.from(w.ids)}::uuid[])
+      order by d.id, c.chunk_index
     `);
     for (const r of rows) {
+      loaded.add(`${shard}|${r.document_id}`);
       if (!r.content) continue;
       const key = `${r.document_id}|${r.heading}`;
       texts.set(key, [...(texts.get(key) ?? []), r.content]);
@@ -138,9 +143,10 @@ export async function resolveVersions(
     } else if (!strict) {
       // Budouci zneni zustane oznacene svym datem. Stare zneni, ktere v ucinnem nema
       // paragraf se stejnym oznacenim, se oznaci (zruseno, nebo chybi v databazi).
-      // Kdyz se text jen neda jednoznacne sparovat (vic nez 3 useky), oznaci se jako starsi.
+      // Kdyz se text neda jednoznacne sparovat (vic nez 3 useky) nebo se ho nepodarilo
+      // precist, oznaci se jen jako starsi.
       if (!v || isFuture(m) || !m.heading) out.push(m);
-      else out.push(parts ? { ...m, stale_since: v.start! } : { ...m, absent_since: v.start! });
+      else out.push(parts || !loaded.has(`${v.shard}|${v.id}`) ? { ...m, stale_since: v.start! } : { ...m, absent_since: v.start! });
     } else if ((!v || !v.has_text) && !m.lexical && !issuedAfter(m.law_base!, target)) {
       missing.add(`${m.doc_title} (${m.law_base})`);
     }
