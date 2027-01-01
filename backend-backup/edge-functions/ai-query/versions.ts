@@ -146,7 +146,12 @@ export async function resolveVersions(
       // Kdyz se text neda jednoznacne sparovat (vic nez 3 useky) nebo se ho nepodarilo
       // precist, oznaci se jen jako starsi.
       if (!v || isFuture(m) || !m.heading) out.push(m);
-      else out.push(parts || !loaded.has(`${v.shard}|${v.id}`) ? { ...m, stale_since: v.start! } : { ...m, absent_since: v.start! });
+      else out.push(parts || !loaded.has(`${v.shard}|${v.id}`) ? { ...m, stale_since: v.start! } : {
+        // Samotna poznamka nestacila: model zruseny § 77a zakona o DPH dal popisoval jako
+        // platny (v61, 2 ze 2). Stary text proto do kontextu nejde, jen informace o zruseni.
+        ...m, absent_since: v.start!,
+        content: `Ve znění účinném od ${czDate(v.start!)} tento předpis ustanovení ${m.heading} už neobsahuje.`,
+      });
     } else if ((!v || !v.has_text) && !m.lexical && !issuedAfter(m.law_base!, target)) {
       missing.add(`${m.doc_title} (${m.law_base})`);
     }

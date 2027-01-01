@@ -202,7 +202,7 @@ export function clarificationNotes(items: CtxItem[], query: string): string {
 
 export function sourceNote(it: CtxItem): string {
   if (it.absent_since) {
-    return ` [STARŠÍ ZNĚNÍ – ve znění účinném od ${czDate(it.absent_since)} toto ustanovení není; neuváděj ho jako platné]`;
+    return ` [STARŠÍ ZNĚNÍ – ve znění účinném od ${czDate(it.absent_since)} toto ustanovení není; jeho dřívější obsah neuváděj]`;
   }
   if (it.stale_since) {
     return ` [STARŠÍ ZNĚNÍ – od ${czDate(it.stale_since)} platí novější znění, text se mohl změnit; v odpovědi na to upozorni]`;
