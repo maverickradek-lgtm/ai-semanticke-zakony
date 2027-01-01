@@ -61,14 +61,14 @@ const DEFINITIONS: { law: string; used: RegExp; heading: string; always?: boolea
   used: /v případě jednoduché stavby/iu,
   heading: "Příloha č. 2",
   always: true,
-  note: "výčet jednoduchých staveb, podle kterého se určí lhůta v § 196",
+  note: "výčet jednoduchých staveb pro lhůtu v § 196; uveď podmínky, za kterých stavba jednoduchá je, i lhůtu pro ostatní stavby",
 }, {
   // Kratsi doba u pouzite veci je v samostatnem paragrafu, § 2165 na nej neodkazuje.
   law: "89/2012 Sb.",
   used: /vadu, která se na věci projeví v době dvou let od převzetí/iu,
   heading: "§ 2168",
   always: true,
-  note: "výjimka z § 2165 pro použité (ojeté) věci",
+  note: "výjimka z § 2165 pro použité (ojeté) věci: základní doba je dva roky, kratší platí jen po dohodě stran",
 }, {
   // Prilohy s vyctem sluzeb a zbozi rikaji jen "snizena sazba", procenta jsou v § 47.
   law: "235/2004 Sb.",
