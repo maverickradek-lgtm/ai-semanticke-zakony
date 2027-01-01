@@ -37,7 +37,8 @@ SERVICE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 
 # Bezpecnostni pojistka proti patologickym pripadum (mel by byt vzdy vyssi
 # nez realny pocet paragrafu i u nejvetsich zakoniku)
-MAX_SECTIONS_PER_ACT = int(os.environ.get("MAX_SECTIONS_PER_ACT", "3000"))
+# Obcansky zakonik ma pres 3 100 paragrafu; s limitem 3000 v nem chybely § 2974 az 3081.
+MAX_SECTIONS_PER_ACT = int(os.environ.get("MAX_SECTIONS_PER_ACT", "6000"))
 
 # cis-esb-podtyp-pravni-akt-polozka -> nas doc_type
 SUBTYPE_TO_DOCTYPE = {
