@@ -165,16 +165,15 @@ const fixedLink = (it: CtxItem) => DEFINITIONS.find((d) => d.note && d.law === i
 // Ustanoveni, ktera model opakovane cte spatne, i kdyz je ma v kontextu. "Zalohy ve
 // vysi 40 %" v § 38a vykladal jako uhrn a delil je dvema (2 x 20 000 misto 2 x 40 000 Kc).
 // Poznamka primo u paragrafu nestacila (v60: chybne 3 ze 4), proto je az tesne pred dotazem.
-const CLARIFICATIONS: { law: string; heading: string; query: RegExp; note: string }[] = [{
+const CLARIFICATIONS: { law: string; heading: string; note: string }[] = [{
   law: "586/1992 Sb.",
   heading: "§ 38a",
-  query: /z[aá]loh/iu,
-  note: "Výklad k § 38a zákona o daních z příjmů: 40 % podle odst. 3 a 1/4 podle odst. 4 je výše KAŽDÉ jednotlivé zálohy, ne jejich součet. Při dani 30 001 až 150 000 Kč se platí dvě zálohy, každá 40 % (dohromady 80 %). Nepiš, že 40 % je celkem za rok, a neděl je počtem záloh.",
+  note: "Výklad k § 38a zákona o daních z příjmů: 40 % podle odst. 3 a 1/4 podle odst. 4 je výše KAŽDÉ jednotlivé zálohy, ne jejich součet. Při dani 30 001 až 150 000 Kč se platí dvě zálohy, každá 40 % (dohromady 80 %). Nepiš, že 40 % je celkem za rok, a neděl je počtem záloh. (Použij jen tehdy, když se dotaz týká placení záloh.)",
 }];
 
-export function clarificationNotes(items: CtxItem[], query: string): string {
+export function clarificationNotes(items: CtxItem[]): string {
   return CLARIFICATIONS
-    .filter((c) => c.query.test(query) && items.some((it) => !isExplanatory(it) && it.law_base === c.law && it.heading === c.heading))
+    .filter((c) => items.some((it) => !isExplanatory(it) && it.law_base === c.law && it.heading === c.heading))
     .map((c) => c.note)
     .join("\n");
 }
