@@ -117,7 +117,8 @@ const TARGETS: Record<string, Target> = {
         url: `${EUR_LEX}/HTML/?uri=CELEX:${celex}`, pdf_url: null, published: null, chunks,
       });
       for (const [id, name] of IFRS) {
-        const label = `${id} ${name}`;
+        // Bez obdobi v textu vyhledavani u zaverky za rok 2026 nabizelo jen IFRS 18.
+        const label = `${id} ${name}${id === "IAS 1" ? " (pro účetní závěrku za rok 2026 a starší, účetní období začínající do 31. 12. 2026)" : ""}`;
         const current = parseIas(now, id, label);
         // Zneni po IFRS 18 se lisi jen v par odstavcich; ukladaji se jen useky s vecnou zmenou.
         const lines = new Set(current.flatMap((c) => c.content.split("\n").slice(1)));
