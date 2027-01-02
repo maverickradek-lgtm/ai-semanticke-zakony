@@ -103,9 +103,11 @@ export function parseIas(html: string, id: string, label: string): Chunk[] {
   heads.forEach((h, i) => {
     const text = htmlLines(h[2]).join(" ");
     if (h[1] === "1" || !text) return;
-    if (h[1] === "2") main = text;
+    // IFRS 18 ma nadpisy dodatku o uroven niz nez ostatni standardy.
+    const top = h[1] === "2" || /^Dodatek [A-Z]$/.test(text);
+    if (top) main = text;
     const lines = htmlLines(body.slice(h.index! + h[0].length, heads[i + 1]?.index ?? body.length));
-    if (lines.length > 0) sections.push({ heading: h[1] === "2" || !main ? text : `${main} – ${text}`, lines });
+    if (lines.length > 0) sections.push({ heading: top || !main ? text : `${main} – ${text}`, lines });
   });
   return toChunks(sections, (s) => `${label}, ${s.heading}`);
 }

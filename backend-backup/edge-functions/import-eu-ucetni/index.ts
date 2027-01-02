@@ -29,6 +29,7 @@ const CUS_TITLES: Record<number, string> = {
   710: "Dlouhodobý nehmotný majetek a dlouhodobý hmotný majetek",
 };
 const CUS500_PDF = "https://mf.gov.cz/assets/attachments/Ucetnictvi_2018_Ceske-ucetni-standardy-pro-500-2002_v02.pdf";
+const IFRS_18 = "Prezentace a zveřejňování v účetní závěrce";
 const EMBED_BATCH = 40;
 // Ucinnost, prechodna ustanoveni a zmeny jinych standardu.
 const IFRS_FORMAL = /DATUM ÚČINNOSTI|PŘECHODN|přechodná ustanovení|^Dodatek C|ZRUŠENÍ/;
@@ -107,7 +108,7 @@ const TARGETS: Record<string, Target> = {
     },
   },
   ifrs: {
-    rpc: "get_neon_ifrs_db_url", source: "eur-lex", ids: (id) => IFRS.some(([n]) => id === n || id === `${n} (2027)`),
+    rpc: "get_neon_ifrs_db_url", source: "eur-lex", ids: (id) => id === "IFRS 18" || IFRS.some(([n]) => id === n || id === `${n} (2027)`),
     load: async () => {
       const [now, next] = [await euText(IFRS_NOW), await euText(IFRS_2027)];
       const docs: Doc[] = [];
@@ -127,6 +128,9 @@ const TARGETS: Record<string, Target> = {
         doc(id, id, `${name} (${id}) – ${note}`, IFRS_NOW, current);
         if (changed.length > 0) doc(id, `${id} (2027)`, `${name} (${id}) – části změněné IFRS 18 pro účetní období začínající od 1. 1. 2027`, IFRS_2027, changed);
       }
+      // IFRS 18 je jen v novem zneni; IAS 1 zustava platny pro obdobi zacinajici do 31. 12. 2026.
+      doc("IFRS 18", "IFRS 18", `${IFRS_18} (IFRS 18) – pro účetní období začínající od 1. 1. 2027, nahrazuje IAS 1`, IFRS_2027,
+        parseIas(next, "IFRS 18", `IFRS 18 ${IFRS_18} (pro účetní období začínající od 1. 1. 2027)`));
       return docs;
     },
   },
